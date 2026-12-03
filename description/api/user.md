@@ -1,6 +1,6 @@
 # 用户 API
 
-用户总表允许注册中心与 knowledge-accumulation 维护，登录缓存写入仅由 knowledge-accumulation 负责；单用户资料更新仅允许注册中心调用。其他已登录平台可以查询并续期有效的用户登录缓存，或独立按 userid 只读查询用户在调用平台的文件访问等级。基础路径为 `/middleware-service/api/user`，请求和响应均使用 `application/json`。所有接口均需平台 Bearer 令牌。用户登录缓存请求体中的 `access_token` 是用户令牌，与请求头中的平台令牌分别使用；文件权限查询不需要用户令牌。
+用户总表允许注册中心与 knowledge-accumulation 维护，登录缓存写入仅由 knowledge-accumulation 负责；单用户资料更新仅允许注册中心调用。其他已登录平台可以查询并续期有效的用户登录缓存，或按 userid 只读查询用户基础资料（`username`、`departments`、`employment_status`）及用户在调用平台的文件访问等级。基础路径为 `/middleware-service/api/user`，请求和响应均使用 `application/json`。所有接口均需平台 Bearer 令牌。用户登录缓存请求体中的 `access_token` 是用户令牌，与请求头中的平台令牌分别使用；基础资料与文件权限查询不需要用户令牌。
 
 ## 接口目录
 
@@ -11,6 +11,7 @@
 | [写入用户登录缓存](#写入用户登录缓存) | `PUT` | `/middleware-service/api/user/login-cache` |
 | [查询并续期用户登录缓存](#查询并续期用户登录缓存) | `POST` | `/middleware-service/api/user/login-cache` |
 | [查询用户在本平台的文件权限](#查询用户在本平台的文件权限) | `POST` | `/middleware-service/api/user/file-permission` |
+| [按用户标识查询基础资料](#按用户标识查询基础资料) | `POST` | `/middleware-service/api/user/info` |
 
 用户对象、登录缓存及生命周期见[用户 Redis 缓存](../capability/application/user-cache.md)。Redis 不可用时返回 503，不退回本机缓存。所有成功响应携带 `Cache-Control: no-store`；请求禁止未知字段。
 
@@ -331,3 +332,63 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/user/file-permission
 权限降低、撤销、总表移除后，后续查询立即反映新的权威资料；单次响应不是永久授权。调用平台应在敏感读取及续聊恢复时重新核对权限，并在服务端过滤文件；等级不应进入模型提示词、工具参数或反馈。本接口不证明调用者已经完成终端用户身份验证，调用平台必须从可信业务上下文绑定 userid，不能让模型或未认证用户任意指定。
 
 权限维护接口沿用既有严格整数契约，不在本次修改。文件权限查询要求等级非负，历史负数在本接口返回 503，需由资料维护方核对修正。不根据其他平台权限或管理员集合推断本平台授权。任职状态仅作资料标识，本接口不因 `resigned` 自动撤销或降低等级，也不在响应中增加状态字段。无需新增 Redis 键、配置或依赖，具体实现见[用户 Redis 缓存](../capability/application/user-cache.md#本平台文件权限只读查询)。
+
+---
+
+## 按用户标识查询基础资料
+
+`POST /middleware-service/api/user/info`，携带 `userid`，由中间件只读返回该用户的基础资料（`userid`、`username`、`departments`、`employment_status`），适用于仅持有 `userid` 的跨平台展示、反馈分流或运维工单反查场景。
+
+### 认证方式
+
+必填 header `Authorization: Bearer <platform_access_token>`，允许任意有效登录平台调用，不要求注册中心或平台管理员身份。不需要用户 `access_token`，不要求用户当前处于登录状态，也不创建、续期或撤销用户及平台会话。
+
+### 请求参数
+
+无 path、query 参数；必填 JSON body，禁止额外字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `userid` | string | 是 | 待查询用户的全局唯一标识，非空且不全为空白，无默认值。 |
+
+### 成功响应
+
+状态码 `200`，媒体类型 `application/json`，响应头 `Cache-Control: no-store`。仅返回以下四个基础资料字段，不返回跨平台 `permissions` 映射、用户 `access_token`、`is_logged_in` 或 `ttl`：
+
+```json
+{
+  "userid": "user-001",
+  "username": "审核员甲",
+  "departments": ["财务部", "采购部"],
+  "employment_status": "employed"
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `userid` | string | 用户全局唯一标识。 |
+| `username` | string | 用户展示名称。 |
+| `departments` | string[] | 用户所属部门名称列表；无部门或旧资料缺字段时为 `[]`。 |
+| `employment_status` | string | 任职状态：`employed`（在职）或 `resigned`（离职）；旧资料缺字段时为 `employed`。 |
+
+### 错误响应
+
+| 状态码 | 响应 | 条件 |
+| --- | --- | --- |
+| `401` | `{"detail":"令牌缺失、无效或已过期"}` | 无有效平台令牌，携带 `WWW-Authenticate: Bearer`。 |
+| `404` | `{"detail":"用户不存在"}` | 指定 `userid` 在 Redis 资料总表中不存在。 |
+| `422` | FastAPI 标准 `detail` 校验列表 | `userid` 缺失、类型错误、空白或携带额外字段。 |
+| `503` | `{"detail":"用户存储服务暂不可用，操作结果可能不确定，请稍后核对"}` | Redis 不可用、资料 JSON 异常或索引与正文 `userid` 不一致。 |
+
+### 请求示例
+
+```bash
+curl -X POST 'http://127.0.0.1:22000/middleware-service/api/user/info' \
+  -H 'Authorization: Bearer replace-with-platform-access-token' \
+  -H 'Content-Type: application/json' \
+  -d '{"userid":"user-001"}'
+```
+
+### 行为与边界
+
+每次通过现有 Redis 资料 Hash 的单次 `HGET` 读取当前权威快照，不经过用户 token 索引或登录状态键，不改变登录 TTL；离职用户仍可正常查询并返回 `employment_status="resigned"`。不返回任何平台文件权限，如需查询用户在当前平台的文件访问等级，请调用[查询用户在本平台的文件权限](#查询用户在本平台的文件权限)。具体实现见[用户 Redis 缓存](../capability/application/user-cache.md#按用户标识查询基础资料)。

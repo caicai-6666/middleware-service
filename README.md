@@ -9,11 +9,11 @@
 ## 当前能力
 
 - **平台认证**：启动时将 YAML 平台白名单加载至内存，通过平台代号和密钥登录；后续接口统一使用 Bearer Token 识别调用平台，注册中心可只读验证其他平台令牌。
-- **用户缓存**：knowledge-accumulation 与注册中心可维护用户总表，knowledge-accumulation 写入成功登录缓存，注册中心维护单用户增量资料；资料支持多部门名称列表及在职/离职标识，全表注册和用户信息查询返回任职状态，并提供仅返回调用平台文件等级的只读查询；以 `userid` 为索引存入 Redis，登录缓存按统一 TTL 自动失效，其他平台按用户 `access_token` 查询有效登录并续期；详见[用户 Redis 缓存](description/capability/application/user-cache.md)。
+- **用户缓存**：knowledge-accumulation 与注册中心可维护用户总表，knowledge-accumulation 写入成功登录缓存，注册中心维护单用户增量资料；资料支持多部门名称列表及在职/离职标识，全表注册和用户信息查询返回任职状态，并提供按 `userid` 只读查询基础资料与仅返回调用平台文件等级的只读查询；以 `userid` 为索引存入 Redis，登录缓存按统一 TTL 自动失效，其他平台按用户 `access_token` 查询有效登录并续期；详见[用户 Redis 缓存](description/capability/application/user-cache.md)。
 - **平台管理员缓存**：以平台代码维护多个管理员 userid，使用 Redis Set 去重，提供 knowledge-accumulation 与注册中心可调用的全量更新接口、注册中心专用的增删接口、当前平台管理员列表和内部成员判断方法，见[平台管理员缓存](description/capability/application/platform-admin-cache.md)。
 - **会话保活**：心跳延长会话有效期，定期清理失活平台，并释放其 Stream 客户端资源；同一平台仅允许一个有效登录会话。
 - **消息流转**：支持入库申请、入库审核结果、删除申请、删除审批结果和文件权限调整五个流，每个流提供 `publish`、`pull`、`ack` 接口。
-- **个人助理任务**：每用户一条独立 Redis 任务队列，支持四档优先级及多附件；连续用户消息在发布时合并，仅以分隔线拼接正文并保留各条消息所属附件，领取后冻结。平台交付结果后确认任务，助理之间通过目标任务队列通信，可查询执行中任务及上次成功确认心跳的时间，见[助理任务接口](description/api/assistant-task.md)。
+- **用户反馈与处理结果**：面向运维平台（`ops-platform`）与各业务子平台提供双链路解耦能力：上行支持全局反馈通道开关、未结清批次续接、一人一平台一批次限一条原子提交、多截图转存与流式下载，以及结批后缓存与磁盘统一清理；下行支持按目标子平台独立维护标准 FIFO 处理结果队列（单条发布去重、带租约认领与确认），见[用户反馈与处理结果 API](description/api/feedback.md)。
 - **平台 A2A**：广播、首次单聊和续聊共用 Redis 请求队列；首次结果按广播 ID 聚合读取和整轮关闭，带 response_id 的定向请求结果进入单聊反馈流，由顶层按独立窗口持续领取、逐条确认。回复写入自动完成子平台原请求，无需 requests/ack，见[平台 A2A API](description/api/platform-a2a.md)。
 - **消费确认**：有界批量预取、逐条交付；处理完成后显式确认，由 RabbitMQ 保存消费进度，结果流按目标平台过滤。
 - **发布去重**：依据业务标识和实际接收方的消费进度，拒绝尚未确认消息的重复发布。
@@ -37,7 +37,7 @@ middleware-service/
 │   ├── platform-config/         # 本机平台 YAML 配置
 │   ├── ingestion-request/       # file/ 保存入库临时附件
 │   ├── deletion-request/        # file/ 仅兼容历史删除附件
-│   ├── assistant-task/          # file/ 保存助理任务临时附件
+│   ├── feedback/                # file/ 保存用户反馈临时截图
 │   ├── rabbitmq-dev/            # 历史开发目录占位
 │   └── redis-dev/               # 历史开发目录占位
 ├── description/                 # 接口、设计与运行文档
@@ -114,7 +114,7 @@ platforms:
     secret: "replace-with-platform-a-secret"
 ```
 
-平台表项可配置 `supports_a2a`（是否参与 A2A 协议）、`is_sub_management_platform`（是否为子管理平台）和 `is_management_entry`（是否为管理平台入口），均默认为 false；A2A 子平台须同时启用前两个标记。可用 `a2a_max_inflight`（严格整数 1～100，省略或 null 使用环境默认值）配置本平台的 A2A 请求或单聊反馈窗口，见[平台身份配置](description/capability/application/platform-config.md)。`GET /middleware-service/api/platform/list` 返回全部配置平台及这三个标记和 `a2aresponsibility` 职责说明，不改变现有登录和消息权限。子管理平台必须填写非空职责，例如 `a2aresponsibility: 负责解答合同相关问题。`，其他平台可省略，默认为空字符串。旧 show_in_list 字段已移除，升级时需从 YAML 删除；修改配置后重启生效。
+平台表项可配置 `supports_a2a`（是否参与 A2A 协议）、`is_sub_management_platform`（是否为子管理平台）、`is_management_entry`（是否为管理平台入口）和 `supports_auto_ops`（是否参与自动化运维），均默认为 false；A2A 子平台须同时启用前两个标记。可用 `a2a_max_inflight`（严格整数 1～100，省略或 null 使用环境默认值）配置本平台的 A2A 请求或单聊反馈窗口，见[平台身份配置](description/capability/application/platform-config.md)。`GET /middleware-service/api/platform/list` 返回全部配置平台及这四个标记和 `a2aresponsibility` 职责说明，不改变现有登录、反馈和消息权限。参与 A2A 的子管理平台必须填写非空职责，例如 `a2aresponsibility: 负责解答合同相关问题。`，其他平台可省略，默认为空字符串。旧 show_in_list 字段已移除，升级时需从 YAML 删除；修改配置后重启生效。
 
 示例密钥必须替换，各平台代号和密钥均须唯一。`RABBITMQ_REGISTRY_PLATFORM_CODE` 必须与注册中心的 `code` 一致。若配置位于其他位置，在启动进程前设置环境变量 `PLATFORM_CONFIG_PATH`，指定 YAML 路径。
 
@@ -126,12 +126,6 @@ platforms:
 | `PLATFORM_HEARTBEAT_INTERVAL_SECONDS` | `30`，建议心跳间隔，必须小于会话有效期 |
 | `PLATFORM_SESSION_CLEANUP_INTERVAL_SECONDS` | `10`，失活资源清理周期，单位秒 |
 | `USER_CACHE_TTL_SECONDS` | `90`，Redis 用户登录有效期，单位秒 |
-| `ASSISTANT_TASK_MAX_PER_USER` | `1000`，每用户等待及执行中任务总数上限 |
-| `ASSISTANT_TASK_LEASE_SECONDS` | `300`，助理任务执行租约，重复 pull 可续租 |
-| `ASSISTANT_TASK_RECEIPT_TTL_SECONDS` | `86400`，确认回执与完成后发布去重记录保留秒数 |
-| `ASSISTANT_USER_MESSAGE_MERGE_MAX_MESSAGES` / `ASSISTANT_USER_MESSAGE_MERGE_MAX_BYTES` | `20` / `65536`，用户任务的合并条数及原文 UTF-8 总字节阈值 |
-| `ASSISTANT_USER_MESSAGE_MERGE_INTERVAL_SECONDS` | `30`，相邻用户消息的最大合并间隔秒数，合并后创建时间取最晚消息时间 |
-| `ASSISTANT_TASK_MAX_FILES` / `ASSISTANT_TASK_MAX_FILE_BYTES` | `10` / `20971520`，每任务附件数及单文件大小上限，支持 multipart 上传并通过 resource 下载 |
 | `PLATFORM_A2A_MAX_INFLIGHT_PER_PLATFORM` | `3`，平台 YAML 未设置 a2a_max_inflight 时的默认窗口；子平台用于请求、顶层用于单聊反馈，范围 1～100，自动补齐不传 limit |
 | `PLATFORM_A2A_MAX_TASKS_PER_PLATFORM` | `1000`，各子平台未完成请求和顶层未确认单聊反馈的各自容量上限 |
 | `PLATFORM_A2A_LEASE_SECONDS` / `PLATFORM_A2A_PULL_RECEIPT_TTL_SECONDS` | `300` / `86400`，任务租约与领取幂等回执秒数，回执保留不能短于租约 |
@@ -141,6 +135,10 @@ platforms:
 | `RABBITMQ_HOST` / `RABBITMQ_PORT` | 本机默认 `localhost:5552` |
 | `RABBITMQ_USER` / `RABBITMQ_PASSWORD` / `RABBITMQ_VHOST` | RabbitMQ 连接身份及虚拟主机 |
 | `RABBITMQ_REGISTRY_PLATFORM_CODE` | 默认 `registry`，决定注册中心角色 |
+| `FEEDBACK_OPS_PLATFORM_CODE` | 默认 `ops-platform`，决定运维平台角色 |
+| `FEEDBACK_MAX_FILES` / `FEEDBACK_MAX_FILE_BYTES` | `5` / `10485760`，单条用户反馈最多截图数及单张图片上限（10 MiB） |
+| `FEEDBACK_MAX_ITEMS_PER_BATCH` / `FEEDBACK_BATCH_ACK_RECEIPT_TTL_SECONDS` | `5000` / `86400`，单活跃批次容量上限与结批 ack 回执保留秒数 |
+| `FEEDBACK_RESULT_MAX_PER_PLATFORM` / `FEEDBACK_RESULT_LEASE_SECONDS` / `FEEDBACK_RESULT_RECEIPT_TTL_SECONDS` | `1000` / `300` / `86400`，子平台处理结果队列容量、单条认领租约及 ack 回执保留秒数 |
 | `*_CACHE_MAX_MESSAGES` / `*_CACHE_MAX_BYTES` | 五类消费缓存分别配置，默认每平台每流 100 条、4 MiB 原始消息 |
 
 `RABBITMQ_STREAM_MAX_AGE` 和 `RABBITMQ_STREAM_MAX_LENGTH_BYTES` 当前仅预留配置，尚未接入流保留策略，不会自动限制消息保存期限或容量。

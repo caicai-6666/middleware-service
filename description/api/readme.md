@@ -20,10 +20,7 @@
 | [写入用户登录缓存](user.md#写入用户登录缓存) | `PUT` | `/middleware-service/api/user/login-cache` |
 | [查询并续期用户登录缓存](user.md#查询并续期用户登录缓存) | `POST` | `/middleware-service/api/user/login-cache` |
 | [查询用户在本平台的文件权限](user.md#查询用户在本平台的文件权限) | `POST` | `/middleware-service/api/user/file-permission` |
-| [发布助理任务](assistant-task.md#发布助理任务) | `POST` | `/middleware-service/api/assistant/tasks/publish` |
-| [领取助理任务](assistant-task.md#领取助理任务) | `POST` | `/middleware-service/api/assistant/tasks/pull` |
-| [确认助理任务](assistant-task.md#确认助理任务) | `POST` | `/middleware-service/api/assistant/tasks/ack` |
-| [查询助理任务状态](assistant-task.md#查询助理任务状态) | `GET` | `/middleware-service/api/assistant/tasks/status` |
+| [按用户标识查询基础资料](user.md#按用户标识查询基础资料) | `POST` | `/middleware-service/api/user/info` |
 | [发布平台 A2A 请求](platform-a2a.md#发布请求) | `POST` | `/middleware-service/api/platform-a2a/requests/publish` |
 | [领取平台 A2A 请求](platform-a2a.md#领取请求) | `POST` | `/middleware-service/api/platform-a2a/requests/pull` |
 | [发布平台 A2A 回复](platform-a2a.md#发布回复) | `POST` | `/middleware-service/api/platform-a2a/replies/publish` |
@@ -48,12 +45,22 @@
 | [确认文件权限调整](file-permission.md#确认文件权限调整) | `POST` | `/middleware-service/api/file-permission-adjustments/ack` |
 | [读取入库审核附件](resource.md#读取入库审核附件) | `GET` | `/middleware-service/api/resource/ingestion-requests/{file_id}` |
 | [读取删除审核附件](resource.md#读取删除审核附件) | `GET` | `/middleware-service/api/resource/deletion-requests/{file_id}` |
-| [读取助理任务附件](resource.md#读取助理任务附件) | `GET` | `/middleware-service/api/resource/assistant-tasks/{file_id}` |
+| [读取用户反馈截图](resource.md#读取用户反馈截图) | `GET` | `/middleware-service/api/resource/feedbacks/{file_id}` |
+| [切换反馈通道开关](feedback.md#切换反馈通道开关) | `POST` | `/middleware-service/api/feedbacks/channel-switch` |
+| [探测反馈通道状态](feedback.md#探测反馈通道状态) | `GET` | `/middleware-service/api/feedbacks/channel-status` |
+| [提交用户反馈](feedback.md#提交用户反馈) | `POST` | `/middleware-service/api/feedbacks/publish` |
+| [整批拉取当前活跃反馈](feedback.md#整批拉取当前活跃反馈) | `POST` | `/middleware-service/api/feedbacks/pull` |
+| [结批确认并清理反馈批次](feedback.md#结批确认并清理反馈批次) | `POST` | `/middleware-service/api/feedbacks/ack` |
+| [发布反馈处理结果](feedback.md#发布反馈处理结果) | `POST` | `/middleware-service/api/feedback-results/publish` |
+| [认领一条反馈处理结果](feedback.md#认领一条反馈处理结果) | `POST` | `/middleware-service/api/feedback-results/pull` |
+| [确认反馈处理结果](feedback.md#确认反馈处理结果) | `POST` | `/middleware-service/api/feedback-results/ack` |
 
 
 用户资料支持 employment_status（在职/离职）：全表注册返回逐用户状态，增量更新和登录查询响应携带当前状态；仅记录资料，不改变登录或权限判断，详见[用户 API](user.md)。
 
-平台 A2A 七个接口均已接入 Redis：统一请求发布和领取，回复发布时按原请求是否携带 response_id 分流并自动完成请求；首次结果通过 replies/pull、replies/ack 聚合读取和关闭，定向单聊结果通过 direct-replies/pull、direct-replies/ack 持续领取和逐条确认，顶层窗口独立。无 requests/ack，详见[平台 A2A API](platform-a2a.md)，不影响个人助理任务。
+用户反馈与处理结果九个接口均已接入：运维平台开关通道、整批拉取、流式下载截图及结批清理；业务子平台探测通道、按一人一平台一批次限一条提交反馈，并按独立 FIFO 队列单条认领和确认处理结果，两条链路生命周期完全解耦，详见[用户反馈与处理结果 API](feedback.md)与[读取用户反馈截图](resource.md#读取用户反馈截图)。
+
+平台 A2A 七个接口均已接入 Redis：统一请求发布和领取，回复发布时按原请求是否携带 response_id 分流并自动完成请求；首次结果通过 replies/pull、replies/ack 聚合读取和关闭，定向单聊结果通过 direct-replies/pull、direct-replies/ack 持续领取和逐条确认，顶层窗口独立。无 requests/ack，详见[平台 A2A API](platform-a2a.md)。
 
 删除申请及删除审批结果 publish/pull/ack 均已实现。结果按认证子平台过滤，确认后推进该平台在对应结果流中的独立进度。
 

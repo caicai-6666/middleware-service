@@ -1,4 +1,4 @@
-"""读取审核与助理任务附件，分别限制角色、目录和文件路径。"""
+"""读取审核及用户反馈附件，分别限制角色、目录和文件路径。"""
 
 import errno
 import os
@@ -10,13 +10,14 @@ from typing import BinaryIO
 
 from starlette.concurrency import run_in_threadpool
 from app.config.platform import PROJECT_ROOT
+from app.service.feedback_file import ALLOWED_FEEDBACK_IMAGE_EXTENSIONS
 
 FILE_ID_PATTERN = r"^[A-Za-z0-9_-]{1,128}$"
 FILE_EXTENSION_PATTERN = r"^[A-Za-z0-9]{1,16}$"
 
 
 class ResourceForbiddenError(Exception):
-    """当前平台不是注册中心。"""
+    """当前平台无权读取该类型附件。"""
 
 
 class ResourceNotFoundError(Exception):
@@ -36,20 +37,27 @@ class OpenedResource:
 
 class ResourceService:
     def __init__(self, registry_code: str, ingestion_directory: Path | None = None,
-                 deletion_directory: Path | None = None, assistant_directory: Path | None = None):
+                 deletion_directory: Path | None = None,
+                 ops_platform_code: str = "ops-platform", feedback_directory: Path | None = None):
         self._registry_code = registry_code
+        self._ops_platform_code = ops_platform_code
         self._directories = {
             "ingestion": ingestion_directory if ingestion_directory is not None
                          else PROJECT_ROOT / "data/ingestion-request/file",
             "deletion": deletion_directory if deletion_directory is not None
                         else PROJECT_ROOT / "data/deletion-request/file",
-            "assistant": assistant_directory if assistant_directory is not None
-                         else PROJECT_ROOT / "data/assistant-task/file",
+            "feedback": feedback_directory if feedback_directory is not None
+                        else PROJECT_ROOT / "data/feedback/file",
         }
 
     async def open(self, code: str, kind: str, file_id: str, file_extension: str) -> OpenedResource:
-        # 助理附件沿用任务接口的已认证平台访问范围；审核附件继续仅允许 registry。
-        if kind != "assistant" and code != self._registry_code:
+        # 反馈截图仅允许运维平台读取；审核附件仅允许 registry。
+        if kind == "feedback":
+            if code != self._ops_platform_code:
+                raise ResourceForbiddenError()
+            if file_extension.lower() not in ALLOWED_FEEDBACK_IMAGE_EXTENSIONS:
+                raise ValueError("反馈截图后缀仅支持 png、jpg、jpeg、webp")
+        elif code != self._registry_code:
             raise ResourceForbiddenError()
         if (re.fullmatch(FILE_ID_PATTERN, file_id) is None
                 or re.fullmatch(FILE_EXTENSION_PATTERN, file_extension) is None):

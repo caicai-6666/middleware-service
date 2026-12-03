@@ -73,3 +73,25 @@ async def require_platform_admin_table_writer(
         raise HTTPException(status_code=403, detail="仅注册中心或 knowledge-accumulation 平台可以更新平台管理员总表",
                             headers={"Cache-Control": "no-store"})
     return platform
+
+
+async def require_ops_platform(
+    request: Request,
+    platform: Annotated[AuthenticatedPlatform, Depends(require_platform)],
+) -> AuthenticatedPlatform:
+    """运维反馈管理及结果发布接口仅允许配置的运维平台调用。"""
+    if platform.code != request.app.state.ops_platform_code:
+        raise HTTPException(status_code=403, detail="仅运维平台可以执行此操作",
+                            headers={"Cache-Control": "no-store"})
+    return platform
+
+
+async def require_feedback_business_platform(
+    request: Request,
+    platform: Annotated[AuthenticatedPlatform, Depends(require_platform)],
+) -> AuthenticatedPlatform:
+    """用户反馈提交及处理结果消费仅允许业务子平台调用，禁止运维平台自产自消。"""
+    if platform.code == request.app.state.ops_platform_code:
+        raise HTTPException(status_code=403, detail="运维平台不能调用业务子平台反馈接口",
+                            headers={"Cache-Control": "no-store"})
+    return platform

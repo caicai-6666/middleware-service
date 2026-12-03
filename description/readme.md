@@ -27,17 +27,17 @@
 | [健康检查接口](api/health.md) | 匿名存活检查及其观测边界。 |
 | [平台接口](api/platform.md) | 平台登录、心跳、只读令牌验证、平台列表及多管理员维护。 |
 | [入库请求接口](api/ingestion.md) | 子平台上传入库附件，注册中心领取与确认。 |
-| [用户接口](api/user.md) | 用户总表逐用户状态回执、多部门及任职状态增量资料、用户 token 登录写入及续期、仅返回调用平台等级的文件权限只读查询。 |
-| [助理任务接口](api/assistant-task.md) | 每用户优先级任务发布、多附件与消息归属、用户消息合并与分隔线排版、领取确认及状态查询。 |
+| [用户接口](api/user.md) | 用户总表逐用户状态回执、多部门及任职状态增量资料、用户 token 登录写入及续期、按 `userid` 只读查询基础资料，以及仅返回调用平台等级的文件权限只读查询。 |
+| [用户反馈与处理结果接口](api/feedback.md) | 运维平台反馈通道开关、按平台批次收集与结批清理，以及按子平台独立 FIFO 队列投递与认领处理结果。 |
+| [用户反馈与结果队列服务](capability/application/feedback.md) | 双链路解耦、Redis Lua 原子限流与 FIFO 队列、截图零残留存储及环境配置。 |
 | [平台 A2A 接口](api/platform-a2a.md) | 统一请求、自动完成、广播反馈聚合与关闭、定向单聊反馈领取及逐条确认，共七个接口。 |
 | [平台 A2A 请求队列](capability/application/platform-a2a.md) | Redis 统一请求和两类反馈、子平台与顶层独立窗口、租约、背压、原子操作及验证。 |
 | [平台 A2A 联调与负载验证](capability/application/platform-a2a-validation.md) | 三项目真实模型联调、六子平台负载、容量恢复、连接池瓶颈及回执存储开销。 |
-| [助理任务队列](capability/application/assistant-task.md) | 单队列设计原则、平台交付结果后确认、Redis 排序与正文、执行租约及幂等。 |
 | [入库请求消费服务](capability/application/ingestion-consumer.md) | 注册中心逐条拉取、确认及 offset 恢复。 |
 | [入库发布去重服务](capability/application/ingestion-deduplication.md) | 平台代码与 source_id 去重、确认进度判断、并发保护及索引恢复。 |
 | [流发布去重服务](capability/application/stream-publish-deduplication.md) | 五个流共用的去重机制，按实际接收方 offset 判断。 |
 | [入库请求消息契约](architecture/data/ingestion-request.md) | 文件转存、消息结构及发布失败边界。 |
-| [附件读取接口](api/resource.md) | registry 下载审核附件，已认证平台下载助理任务附件，权限及文件生命周期。 |
+| [附件读取接口](api/resource.md) | registry 下载审核附件，运维平台下载用户反馈截图，权限及文件生命周期。 |
 | [API 导航](api/readme.md) | 已注册 HTTP 接口的统一入口。 |
 | [通行证集合契约](architecture/data/passport.md) | 多通行证、单字符串兼容、表单提交及历史消费规范化。 |
 | [审核反馈消息契约](architecture/data/review-result.md) | 反馈字段、文件级别、原请求关联及消费边界。 |

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.router.dependencies import AuthenticatedPlatform, require_platform, require_registry, require_knowledge_accumulation, require_user_table_writer
 from app.service.user import (
-    UserInfo, UserInfoPatch, UserLoginRequest, UserToken, UserKey, UserFilePermission,
+    UserInfo, UserInfoPatch, UserLoginRequest, UserToken, UserKey, UserFilePermission, UserBasicInfo,
     UserNotFoundError, UserTokenConflictError, Departments, EmploymentStatus,
 )
 
@@ -53,6 +53,23 @@ async def query_user_file_permission(
     # 平台范围只从认证身份获取，不接收平台、等级、登录状态或管理员绕过参数。
     result = await request.app.state.users.get_file_permission(body.userid, platform.code)
     response.headers['Cache-Control'] = 'no-store'
+    return result
+
+
+@router.post("/info", response_model=UserBasicInfo, summary="按用户标识查询基础资料",
+             description="平台 Bearer 认证后按 userid 只读查询 Redis 中的用户基础资料（userid、username、departments、employment_status）；不返回跨平台权限或用户令牌，不依赖也不续期用户登录缓存。",
+             responses={401: {"description": "平台令牌缺失、无效或已过期"},
+                        404: {"description": "用户不存在"},
+                        422: {"description": "用户标识不合法或携带额外字段"},
+                        503: {"description": "用户存储不可用或资料数据异常"}})
+async def query_user_basic_info(
+    body: UserKey, request: Request, response: Response,
+    platform: Annotated[AuthenticatedPlatform, Depends(require_platform)],
+) -> UserBasicInfo:
+    result = await request.app.state.users.get_basic_info(body.userid)
+    if result is None:
+        raise HTTPException(status_code=404, detail="用户不存在", headers={"Cache-Control": "no-store"})
+    response.headers["Cache-Control"] = "no-store"
     return result
 
 

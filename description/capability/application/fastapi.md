@@ -12,8 +12,6 @@
 
 后续代码统一放在 `app/`，路由统一放在 `app/router/`，通过路由装配文件汇总；`main.py` 负责应用装配，不直接定义业务接口。采用显式注册，避免自动扫描带来的隐式依赖。统一前缀 `/middleware-service/api` 定义在 `app/main.py` 的 `API_PREFIX` 中，通过 `include_router` 应用到总路由；业务模块只定义相对路径。自动文档与 OpenAPI 使用 FastAPI 默认地址，不添加业务前缀。
 
-[助理任务接口](../../api/assistant-task.md)在 `app/router/assistant.py` 定义，使用共享 Redis 连接池及独立的任务服务，支持 publish、pull、ack 和 status；不新增 RabbitMQ 流。
-
 [平台 A2A 接口](../../api/platform-a2a.md)在 `app/router/platform_a2a.py` 定义，通过共同前缀 `/platform-a2a` 注册七个接口。请求 publish/pull 共用原队列，replies/publish 自动分流并完成原请求；replies/pull、replies/ack 用于首次广播或首次单聊的聚合与关闭；direct-replies/pull、direct-replies/ack 用于顶层按独立窗口持续领取单聊反馈和逐条确认。lifespan 复用连接池装配 `application.state.platform_a2a`；配置与实现见[平台 A2A 请求队列](platform-a2a.md)。
 
 ---

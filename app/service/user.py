@@ -89,6 +89,12 @@ class UserFilePermission(BaseModel):
     file_level: int | None = Field(strict=True, ge=0, description="用户在认证调用平台的文件访问等级，严格非负整数，显式 0 有效；用户未登记或无本平台权限键时为 null，不返回其他平台映射。")
 
 
+class UserBasicInfo(UserKey):
+    username: str = Field(min_length=1, description="用户展示名称。")
+    departments: Departments = Field(default_factory=list, description="用户所属的部门名称列表；无部门或旧资料缺少该字段时为 []，不表示文件权限或管理员身份。")
+    employment_status: EmploymentStatus = Field(default="employed", description="用户任职状态：employed 在职，resigned 离职；旧资料缺少该字段时为 employed。不改变登录有效性或权限。")
+
+
 class UserInfoPatch(UserKey):
     username: str | None = Field(default=None, min_length=1, description="需要更新的用户名；省略保留原值，不接受 null 或纯空白。新增用户必须提供。")
     permissions: dict[PlatformCode, StrictInt] | None = Field(default=None, description="需要整体替换的平台权限；省略保留原值，空对象撤销全部权限，不接受 null。新增用户必须提供。")
@@ -207,6 +213,21 @@ class UserService:
     async def get_info(self, userid: str) -> UserProfile | None:
         raw = await self._store.get_info(userid)
         return self._decode(raw) if raw is not None else None
+
+    async def get_basic_info(self, userid: str) -> UserBasicInfo | None:
+        userid = UserKey(userid=userid).userid
+        profile = await self.get_info(userid)
+        if profile is None:
+            return None
+        if profile.userid != userid:
+            # 权威资料的索引和正文身份不一致时拒绝返回，避免错用另一用户资料。
+            raise UserStorageUnavailableError()
+        return UserBasicInfo(
+            userid=profile.userid,
+            username=profile.username,
+            departments=list(profile.departments),
+            employment_status=profile.employment_status,
+        )
 
     async def get_file_permission(self, userid: str, platform_code: str) -> UserFilePermission:
         userid = UserKey(userid=userid).userid

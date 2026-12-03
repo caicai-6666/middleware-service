@@ -194,7 +194,7 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/platform/token/verif
 
 ## 查询所有平台
 
-`GET /middleware-service/api/platform/list`，返回启动时配置的所有平台基本信息、A2A 参与标记、子管理平台标记、管理平台入口标记及当前会话存活状态。
+`GET /middleware-service/api/platform/list`，返回启动时配置的所有平台基本信息、A2A 参与标记、子管理平台标记、管理平台入口标记、自动化运维参与标记及当前会话存活状态。
 
 ### 认证方式
 
@@ -218,6 +218,7 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/platform/token/verif
     "supports_a2a": false,
     "is_sub_management_platform": false,
     "is_management_entry": false,
+    "supports_auto_ops": false,
     "a2aresponsibility": ""
   }
 ]
@@ -232,6 +233,7 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/platform/token/verif
 | `supports_a2a` | boolean | 平台是否参与 A2A 协议，来自 YAML 配置，默认 false。 |
 | `is_sub_management_platform` | boolean | 是否为子管理平台，来自 YAML 配置，默认 false。 |
 | `is_management_entry` | boolean | 是否作为管理平台入口，来自 YAML 配置，默认 false。与子管理平台标记独立。 |
+| `supports_auto_ops` | boolean | 是否参与自动化运维，来自 YAML 配置，默认 false。仅作公开元数据透传，不参与认证或反馈权限判断。 |
 | `a2aresponsibility` | string | 平台后续 A2A 协作中的职责。参与 A2A 的子管理平台（is_sub_management_platform 与 supports_a2a 均为 true）返回非空说明，如“负责解答合同相关问题。”；其他平台未配置或关闭 A2A 时为空字符串。 |
 
 ### 错误响应
@@ -247,7 +249,7 @@ curl 'http://127.0.0.1:22000/middleware-service/api/platform/list' \
 
 ### 行为与边界
 
-读取启动时加载的内存配置，不重新读取 YAML。列表不再隐藏平台，按 YAML 顺序返回所有配置项。supports_a2a、is_sub_management_platform、is_management_entry 与 a2aresponsibility 为静态配置属性，不随登录或失活改变，不代表中间件已经实现 A2A 通信能力，也不改变认证、业务权限或消息角色。
+读取启动时加载的内存配置，不重新读取 YAML。列表不再隐藏平台，按 YAML 顺序返回所有配置项。supports_a2a、is_sub_management_platform、is_management_entry、supports_auto_ops 与 a2aresponsibility 为静态配置属性，不随登录或失活改变，不代表中间件已经实现 A2A 或自动化运维调度能力，也不改变认证、业务权限、反馈权限或消息角色。
 
 修改配置需要重启服务，配置与旧字段迁移说明见[平台身份配置](../capability/application/platform-config.md)。尚未登录、会话过期或正在关闭的平台均显示失活；状态按同一个时间点计算，过期但尚未被后台清理的记录也返回 false。
 

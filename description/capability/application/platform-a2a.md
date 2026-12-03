@@ -1,6 +1,6 @@
 # 平台 A2A 请求队列
 
-本模块承接 knowledge-accumulation 发起的广播、首次单聊和定向续聊。所有请求共用原有请求队列，反馈拆成广播聚合与单聊反馈两类逻辑流，均使用 Redis。接口契约见[平台 A2A API](../../api/platform-a2a.md)，平台角色来自[平台身份配置](platform-config.md)。本模块独立于个人助理任务，不共享其队列、租约、容量或消息合并逻辑。
+本模块承接 knowledge-accumulation 发起的广播、首次单聊和定向续聊。所有请求共用原有请求队列，反馈拆成广播聚合与单聊反馈两类逻辑流，均使用 Redis。接口契约见[平台 A2A API](../../api/platform-a2a.md)，平台角色来自[平台身份配置](platform-config.md)。
 
 ## 代码职责与装配
 
@@ -92,7 +92,7 @@ Lua 只提供执行隔离，不提供出错回滚；脚本在首次写入前检�
 
 ## Redis 存储结构
 
-全部数据位于 `<REDIS_KEY_PREFIX>:platform-a2a`，与个人助理隔离。所有“流”均为逻辑消费方向，底层是 Hash、Sorted Set 与原子脚本。
+全部数据位于 `<REDIS_KEY_PREFIX>:platform-a2a`。所有“流”均为逻辑消费方向，底层是 Hash、Sorted Set 与原子脚本。
 
 | 后缀 | 类型 | 用途 |
 | --- | --- | --- |

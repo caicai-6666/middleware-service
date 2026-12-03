@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
 
 from app.config.consumer import load_consumer_cache_settings
-from app.config.assistant import load_assistant_task_settings
+from app.config.feedback import load_feedback_settings
 from app.config.platform_a2a import load_platform_a2a_settings
 from app.config.platform import load_platforms_from_env
 from app.config.stream import load_stream_settings
@@ -32,11 +32,13 @@ from app.config.redis import load_redis_settings
 from app.infrastructure.redis import create_redis_client
 from app.infrastructure.redis_user import RedisUserStore, UserStorageUnavailableError
 from app.infrastructure.redis_platform_admin import RedisPlatformAdminStore
-from app.infrastructure.redis_assistant import RedisAssistantTaskStore, AssistantStorageUnavailableError
+from app.infrastructure.redis_feedback import (
+    FeedbackStorageUnavailableError, RedisFeedbackResultStore, RedisFeedbackStore,
+)
 from app.infrastructure.redis_platform_a2a import RedisPlatformA2AStore, PlatformA2AStorageUnavailableError
 from app.service.platform_a2a import PlatformA2AService
-from app.service.assistant import AssistantTaskService
-from app.service.assistant_file import AssistantFileStore
+from app.service.feedback import FeedbackResultService, FeedbackService
+from app.service.feedback_file import FeedbackFileStore
 from app.service.platform_admin import PlatformAdminService
 from app.service.user import UserService
 from app.service.platform_session import PlatformSessionService
@@ -53,7 +55,7 @@ async def lifespan(application: FastAPI):
     stream_settings = load_stream_settings()
     user_settings = load_user_cache_settings()
     redis_settings = load_redis_settings()
-    assistant_settings = load_assistant_task_settings()
+    feedback_settings = load_feedback_settings()
     platform_a2a_settings = load_platform_a2a_settings()
     redis_client = create_redis_client(redis_settings)
     application.state.redis = redis_client
@@ -129,24 +131,40 @@ async def lifespan(application: FastAPI):
             stream_settings.registry_platform_code,
             cache_settings=load_consumer_cache_settings("DELETION_REVIEW"),
         )
-        application.state.resources = ResourceService(stream_settings.registry_platform_code)
+        application.state.resources = ResourceService(
+            stream_settings.registry_platform_code,
+            ops_platform_code=feedback_settings.ops_platform_code,
+        )
         application.state.users = UserService(
             application.state.platforms, user_settings,
             RedisUserStore(redis_client, redis_settings.key_prefix),
         )
-        application.state.assistant_tasks = AssistantTaskService(
-            RedisAssistantTaskStore(redis_client, redis_settings.key_prefix,
-                                    assistant_settings.max_tasks_per_user,
-                                    assistant_settings.lease_seconds,
-                                    assistant_settings.receipt_ttl_seconds,
-                                    assistant_settings.merge_max_messages,
-                                    assistant_settings.merge_max_bytes,
-                                    assistant_settings.merge_interval_seconds,
-                                    assistant_settings.max_files_per_task),
-            AssistantFileStore(max_files=assistant_settings.max_files_per_task,
-                               max_file_bytes=assistant_settings.max_file_bytes),
-        )
         application.state.registry_platform_code = stream_settings.registry_platform_code
+        application.state.ops_platform_code = feedback_settings.ops_platform_code
+        application.state.feedbacks = FeedbackService(
+            RedisFeedbackStore(
+                redis_client,
+                redis_settings.key_prefix,
+                max_items_per_batch=feedback_settings.max_items_per_batch,
+                batch_ack_receipt_ttl_seconds=feedback_settings.batch_ack_receipt_ttl_seconds,
+            ),
+            application.state.platforms,
+            FeedbackFileStore(
+                max_files=feedback_settings.max_files_per_feedback,
+                max_file_bytes=feedback_settings.max_file_bytes,
+            ),
+        )
+        application.state.feedback_results = FeedbackResultService(
+            RedisFeedbackResultStore(
+                redis_client,
+                redis_settings.key_prefix,
+                max_per_platform=feedback_settings.result_max_per_platform,
+                lease_seconds=feedback_settings.result_lease_seconds,
+                receipt_ttl_seconds=feedback_settings.result_receipt_ttl_seconds,
+            ),
+            application.state.platforms,
+            ops_platform_code=feedback_settings.ops_platform_code,
+        )
         application.state.platform_a2a = PlatformA2AService(
             RedisPlatformA2AStore(redis_client, redis_settings.key_prefix, platform_a2a_settings),
             application.state.platforms,
@@ -180,15 +198,15 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"},
                             content={"detail": "用户存储服务暂不可用，操作结果可能不确定，请稍后核对"})
 
-    @application.exception_handler(AssistantStorageUnavailableError)
-    async def assistant_storage_unavailable(request: Request, error: AssistantStorageUnavailableError):
-        return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"},
-                            content={"detail": "助理任务存储暂不可用，操作结果可能不确定；发布请用相同 request_id 重试，领取或确认请核对当前任务"})
-
     @application.exception_handler(PlatformA2AStorageUnavailableError)
     async def platform_a2a_storage_unavailable(request: Request, error: PlatformA2AStorageUnavailableError):
         return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"},
                             content={"detail": "平台 A2A 存储暂不可用或操作结果不确定；发布、关闭沿用 broadcast_id，领取沿用 Idempotency-Key，回复沿用 task_id 及相同凭证和内容，单聊反馈确认沿用 message_id 及反馈凭证重试"})
+
+    @application.exception_handler(FeedbackStorageUnavailableError)
+    async def feedback_storage_unavailable(request: Request, error: FeedbackStorageUnavailableError):
+        return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"},
+                            content={"detail": "用户反馈存储暂不可用或操作结果不确定，请稍后重试或核对当前状态"})
 
     application.include_router(router, prefix=API_PREFIX)
     return application

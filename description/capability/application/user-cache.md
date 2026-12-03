@@ -71,6 +71,7 @@
 | 方法 | 行为 |
 | --- | --- |
 | `await get_info(userid)` | 查询资料，缺失返回 None，与登录 TTL 无关。 |
+| `await get_basic_info(userid)` | 只读权威资料，返回最小基础资料（`userid`、`username`、`departments`、`employment_status`）；不存在返回 None，不读取登录键或暴露权限。 |
 | `await get_file_permission(userid, platform_code)` | 只读权威资料，返回该用户在认证平台的文件等级；未登记或无键为未授权，显式 0 有效，不读取登录或管理员键。 |
 | `await get(userid)` | 读取资料与有效登录快照，不续期；无有效登录返回 None。 |
 | `await is_login_valid(userid)` | 只读登录有效性判断，不续期。 |
@@ -91,7 +92,17 @@
 
 本接口要求本平台等级为严格非负整数，拒绝布尔、字符串、小数、null 和负数；资料或等级异常与 Redis 故障统一通过 UserStorageUnavailableError 返回 503，调用方必须拒绝放行。既有用户权限维护接口的有符号整数规则不变，不在本次全局调整历史等级语义。
 
-查询不访问用户登录键、token 索引或平台管理员集合，不创建、续期或撤销登录；未登录及登录已过期的用户，只要资料仍有效，都按本平台当前权限返回。每次实时读取，无独立权限缓存；调用方应在文件读取或会话续接时复查，服务端过滤文件，不将等级传给模型。本次不增加 Redis 键、运行配置或第三方依赖。
+查询不访问用户登录键、token 索引或平台管理员集合，不创建、续期或撤销登录；未登录及登录已过期的用户，只要资料仍有效，都按本平台当前权限返回。每次实时读取，无独立权限缓存；调用方应在文件读取或会话续接时复查，服务端过滤文件，不将等级传给模型。无需新增 Redis 键、配置或第三方依赖。
+
+---
+
+## 按用户标识查询基础资料
+
+`app/router/user.py` 的 `query_user_basic_info` 使用 `require_platform` 认证，JSON body 复用 `UserKey`，只接受非空白 `userid`；所有有效登录平台均可调用，不使用用户 `access_token`。
+
+`UserService.get_basic_info` 复用 `get_info` 的单次 Redis `HGET`，解码后核对资料正文 `userid` 与查询标识一致（不一致或资料损坏时抛出 `UserStorageUnavailableError` 返回 503）；用户不存在时返回 `None`，由路由层映射为 `404`。响应模型 `UserBasicInfo` 仅包含 `userid`、`username`、`departments` 和 `employment_status` 四个字段，不返回 `permissions`、用户令牌或登录状态。
+
+查询与登录 TTL 完全独立，不会创建、续期或撤销双向登录映射；缺失新字段的历史资料按 `departments=[]` 与 `employment_status="employed"` 只读兼容解码。无需新增 Redis 键、运行配置或依赖。
 
 ---
 
@@ -135,3 +146,5 @@
 验证使用本项目真实 Redis、随机测试前缀和真实 ASGI 路由，仅操作并清理测试前缀，未改写业务用户或重启服务。独立测试容器因 Docker 资源不足未能启动，未将其记录为验证成功。测试源码在本机忽略目录 tests/test_user_employment_status.py，并同步调整多部门回归的响应断言；不新增依赖或运行配置。
 
 2026-11-09 提交前复验：上述任职状态、多部门和文件权限共 29 项回归全部通过，继续使用随机测试前缀隔离真实 Redis 数据；部署说明已同步任职状态响应及兼容边界，无新增部署参数。
+
+2026-11-30 按用户标识查询基础资料扩展：新增 `POST /middleware-service/api/user/info` 及对应的 `tests/test_user_basic_info.py`（覆盖认证隔离、最小字段输出、登录 TTL 解耦、旧 JSON 兼容、404/422/503 边界及 OpenAPI 字段校验）。
