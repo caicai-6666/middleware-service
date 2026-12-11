@@ -95,3 +95,14 @@ async def require_feedback_business_platform(
         raise HTTPException(status_code=403, detail="运维平台不能调用业务子平台反馈接口",
                             headers={"Cache-Control": "no-store"})
     return platform
+
+
+async def require_idea_garden_platform(
+    request: Request,
+    platform: Annotated[AuthenticatedPlatform, Depends(require_platform)],
+) -> AuthenticatedPlatform:
+    """创意提审发送与处理结果消费仅允许配置的创意园平台调用。"""
+    if platform.code != request.app.state.idea_submission_source_platform_code:
+        raise HTTPException(status_code=403, detail="仅创意园平台可以执行此操作",
+                            headers={"Cache-Control": "no-store"})
+    return platform

@@ -10,20 +10,28 @@ class UserStorageUnavailableError(Exception):
     """用户存储不可用或操作结果不确定，不暴露 Redis 原始错误。"""
 
 
-# 总表读取版本后构造差集，提交时核对版本，防止覆盖并发资料更新或遗漏登录清理。
+# 总表读取版本后构造差集，提交时核对版本，防止覆盖并发资料更新或遗漏登录及画像清理。
 _REPLACE = """
 if (redis.call('GET', KEYS[2]) or '') ~= ARGV[1] then return 0 end
 redis.call('DEL', KEYS[1])
 for i = 5, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i+1]) end
-for i = 3, #KEYS do
+for i = 4, #KEYS do
     local token = redis.call('GET', KEYS[i])
     local userid = string.sub(KEYS[i], string.len(ARGV[4]) + 1)
     if token and redis.call('GET', ARGV[3] .. token) == userid then
         redis.call('DEL', ARGV[3] .. token)
     end
     redis.call('DEL', KEYS[i])
+    redis.call('HDEL', KEYS[3], userid)
 end
 redis.call('SET', KEYS[2], ARGV[2])
+return 1
+"""
+
+# 全表重建用户画像 Hash；传入空表时只保留 DEL，直接清除全部旧画像。
+_REPLACE_PORTRAITS = """
+redis.call('DEL', KEYS[1])
+for i = 1, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i+1]) end
 return 1
 """
 
@@ -82,6 +90,7 @@ class RedisUserStore:
     def __init__(self, client: Redis, key_prefix: str):
         self._client = client
         self.profiles_key = f'{key_prefix}:users:profiles'
+        self.portraits_key = f'{key_prefix}:users:portraits'
         self.revision_key = f'{key_prefix}:users:revision'
         self._login_prefix = f'{key_prefix}:users:login:'
         self._token_prefix = f'{key_prefix}:users:token:'
@@ -104,6 +113,16 @@ class RedisUserStore:
         except RedisError:
             raise UserStorageUnavailableError() from None
 
+    async def get_info_with_portrait(self, userid: str) -> tuple[str | None, str | None]:
+        try:
+            async with self._client.pipeline(transaction=True) as pipe:
+                profile_raw, portrait_raw = await (
+                    pipe.hget(self.profiles_key, userid).hget(self.portraits_key, userid).execute()
+                )
+        except RedisError:
+            raise UserStorageUnavailableError() from None
+        return profile_raw, portrait_raw
+
     async def replace_all(self, profiles: dict[str, str]) -> int:
         for _ in range(8):
             try:
@@ -112,11 +131,16 @@ class RedisUserStore:
             except RedisError:
                 raise UserStorageUnavailableError() from None
             removed = set(old_ids) - profiles.keys()
-            keys = [self.profiles_key, self.revision_key, *(self.login_key(userid) for userid in removed)]
+            keys = [self.profiles_key, self.revision_key, self.portraits_key, *(self.login_key(userid) for userid in removed)]
             pairs = [item for pair in profiles.items() for item in pair]
             if await self._eval(_REPLACE, keys, [revision or '', uuid4().hex, self._token_prefix, self._login_prefix, *pairs]):
                 return len(profiles)
         raise UserStorageUnavailableError()
+
+    async def replace_all_portraits(self, portraits: dict[str, str]) -> int:
+        pairs = [item for pair in portraits.items() for item in pair]
+        await self._eval(_REPLACE_PORTRAITS, [self.portraits_key], pairs)
+        return len(portraits)
 
     async def compare_update(self, userid: str, old: str | None, new: str) -> bool:
         return bool(await self._eval(_PATCH, [self.profiles_key, self.revision_key],

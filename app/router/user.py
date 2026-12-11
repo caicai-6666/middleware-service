@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.router.dependencies import AuthenticatedPlatform, require_platform, require_registry, require_knowledge_accumulation, require_user_table_writer
 from app.service.user import (
     UserInfo, UserInfoPatch, UserLoginRequest, UserToken, UserKey, UserFilePermission, UserBasicInfo,
-    UserNotFoundError, UserTokenConflictError, Departments, EmploymentStatus,
+    UserPortraitSyncItem, UserNotFoundError, UserTokenConflictError, Departments, EmploymentStatus,
 )
 
 router = APIRouter(prefix="/user", tags=["用户"])
@@ -27,6 +27,16 @@ class UserEmploymentStatusResponse(UserKey):
 class UserTableResponse(BaseModel):
     count: int = Field(description="重建后用户信息总表中的用户总数。")
     users: list[UserEmploymentStatusResponse] = Field(description="本次全表同步成功保存的各用户标识与任职状态，顺序与请求一致；空总表返回 []。这是本次写入结果，不保证后续并发更新后仍为此状态。")
+
+
+class UserPortraitTableRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    portraits: list[UserPortraitSyncItem] = Field(description="主用户三分区画像完整列表；按 userid 全表重建，未包含用户的旧画像将被清除，空数组清空全部画像。")
+
+
+class UserPortraitTableResponse(BaseModel):
+    count: int = Field(description="本次全表同步成功写入 Redis 的主用户画像总数，等于提交的画像条目数量。")
 
 
 class UserLoginResponse(BaseModel):
@@ -57,11 +67,11 @@ async def query_user_file_permission(
 
 
 @router.post("/info", response_model=UserBasicInfo, summary="按用户标识查询基础资料",
-             description="平台 Bearer 认证后按 userid 只读查询 Redis 中的用户基础资料（userid、username、departments、employment_status）；不返回跨平台权限或用户令牌，不依赖也不续期用户登录缓存。",
+             description="平台 Bearer 认证后按 userid 只读联合查询 Redis 中的用户基础资料（userid、username、departments、employment_status）及可选的主用户三分区画像（portrait，无画像时为 null）；不返回跨平台权限或用户令牌，不依赖也不续期用户登录缓存。",
              responses={401: {"description": "平台令牌缺失、无效或已过期"},
                         404: {"description": "用户不存在"},
                         422: {"description": "用户标识不合法或携带额外字段"},
-                        503: {"description": "用户存储不可用或资料数据异常"}})
+                        503: {"description": "用户存储不可用、资料或画像数据异常"}})
 async def query_user_basic_info(
     body: UserKey, request: Request, response: Response,
     platform: Annotated[AuthenticatedPlatform, Depends(require_platform)],
@@ -71,6 +81,24 @@ async def query_user_basic_info(
         raise HTTPException(status_code=404, detail="用户不存在", headers={"Cache-Control": "no-store"})
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+@router.post("/portraits/full-table", response_model=UserPortraitTableResponse, summary="全量同步主用户三分区画像",
+             description="仅允许 knowledge-accumulation 平台全量同步主用户三分区画像（preference、work_scope、recent_work、updated_at），存入与用户基础资料分离的 Redis Hash；支持空列表清空，不触碰用户基础资料、登录缓存或平台会话。",
+             responses={401: {"description": "平台令牌缺失、无效或已过期"},
+                        403: {"description": "仅 knowledge-accumulation 平台可以写入用户画像"},
+                        422: {"description": "画像字段、时间格式、空白或重复 userid 不合法"},
+                        503: {"description": "用户存储不可用或操作结果不确定"}})
+async def replace_user_portraits(
+    body: UserPortraitTableRequest, request: Request, response: Response,
+    platform: Annotated[AuthenticatedPlatform, Depends(require_knowledge_accumulation)],
+) -> UserPortraitTableResponse:
+    try:
+        count = await request.app.state.users.replace_all_portraits(body.portraits)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    response.headers["Cache-Control"] = "no-store"
+    return UserPortraitTableResponse(count=count)
 
 
 @router.put("/login-cache", response_model=UserLoginResponse, summary="写入用户登录缓存",

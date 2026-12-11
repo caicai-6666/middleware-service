@@ -1,12 +1,13 @@
 # 用户 API
 
-用户总表允许注册中心与 knowledge-accumulation 维护，登录缓存写入仅由 knowledge-accumulation 负责；单用户资料更新仅允许注册中心调用。其他已登录平台可以查询并续期有效的用户登录缓存，或按 userid 只读查询用户基础资料（`username`、`departments`、`employment_status`）及用户在调用平台的文件访问等级。基础路径为 `/middleware-service/api/user`，请求和响应均使用 `application/json`。所有接口均需平台 Bearer 令牌。用户登录缓存请求体中的 `access_token` 是用户令牌，与请求头中的平台令牌分别使用；基础资料与文件权限查询不需要用户令牌。
+用户总表允许注册中心与 knowledge-accumulation 维护，登录缓存写入及主用户三分区画像全量同步仅由 knowledge-accumulation 负责；单用户资料更新仅允许注册中心调用。其他已登录平台可以查询并续期有效的用户登录缓存，或按 userid 只读联合查询用户基础资料（`username`、`departments`、`employment_status`）及主用户三分区画像（`portrait`），并查询用户在调用平台的文件访问等级。基础路径为 `/middleware-service/api/user`，请求和响应均使用 `application/json`。所有接口均需平台 Bearer 令牌。用户登录缓存请求体中的 `access_token` 是用户令牌，与请求头中的平台令牌分别使用；基础资料（含画像）与文件权限查询不需要用户令牌。
 
 ## 接口目录
 
 | 接口 | 方法 | 完整路径 |
 | --- | --- | --- |
 | [重建用户信息总表](#重建用户信息总表) | `POST` | `/middleware-service/api/user/full-table` |
+| [全量同步主用户三分区画像](#全量同步主用户三分区画像) | `POST` | `/middleware-service/api/user/portraits/full-table` |
 | [更新单个用户信息](#更新单个用户信息) | `POST` | `/middleware-service/api/user/update` |
 | [写入用户登录缓存](#写入用户登录缓存) | `PUT` | `/middleware-service/api/user/login-cache` |
 | [查询并续期用户登录缓存](#查询并续期用户登录缓存) | `POST` | `/middleware-service/api/user/login-cache` |
@@ -77,7 +78,68 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/user/full-table' \
 
 ### 行为与边界
 
-全表校验通过后原子替换，失败不影响旧数据。表外用户资料及登录缓存立即移除；保留用户更新资料、部门、任职状态及权限，但不延长原有登录有效期；新增用户默认为未登录。重复提交同一总表不会为用户续期。本接口不会续期调用平台的会话。
+全表校验通过后原子替换，失败不影响旧数据。表外用户资料及登录缓存立即移除，并在同一原子脚本中顺带 `HDEL` 被移除表外用户的画像记录（`{key_prefix}:users:portraits`）；表内保留用户的已有画像保持不变（不会因注册中心或 knowledge-accumulation 同步用户总表而误清空画像）。保留用户更新资料、部门、任职状态及权限，但不延长原有登录有效期；新增用户默认为未登录。重复提交同一总表不会为用户续期。本接口不会续期调用平台的会话。
+
+---
+
+## 全量同步主用户三分区画像
+
+`POST /middleware-service/api/user/portraits/full-table`，由 `knowledge-accumulation` 平台定时发送，将各主用户的三分区画像（`preference` / `work_scope` / `recent_work`）全量重建写入独立的 Redis Hash（`{key_prefix}:users:portraits`）。
+
+采用独立写入接口而未并入 `/api/user/full-table` 的原因在于：注册中心（`registry`）同样会调用 `/api/user/full-table` 维护基础档案与权限，但其不掌握主用户个人助理画像；读写分离可避免注册中心全表同步时误清空全部用户画像。
+
+### 认证方式
+
+必填 header `Authorization: Bearer <access_token>`，仅允许 `knowledge-accumulation` 平台调用；其他已登录平台（含注册中心）一律返回 `403`。
+
+### 请求参数
+
+无 path、query 参数；必填 JSON body，禁止额外字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `portraits` | array | 是 | 完整主用户三分区画像列表，无默认值；空数组 `[]` 清空全部画像缓存。 |
+| `portraits[].userid` | string | 是 | 主用户唯一标识，长度 `1..128`，非空且不全为空白，同一批次内不能重复（保留原始字符串，不自动裁剪首尾字符）。 |
+| `portraits[].preference` | string[] | 否 | 用户偏好区记录正文列表，默认 `[]`；元素必须为严格字符串且去除首尾空白后至少 1 字符，允许同分区重复文案及空数组，不接受 `null`。 |
+| `portraits[].work_scope` | string[] | 否 | 用户主要工作范围区记录正文列表，默认 `[]`；元素约束同上。 |
+| `portraits[].recent_work` | string[] | 否 | 用户近期工作区记录正文列表，默认 `[]`；元素约束同上。 |
+| `portraits[].updated_at` | string (ISO-8601 datetime) | 是 | 本次同步生成时间戳，必须包含时区信息（例如 `2026-12-08T10:30:00+08:00`）；拒绝无时区时间、数字时间戳或布尔值。 |
+
+### 成功响应
+
+状态码 `200`，媒体类型 `application/json`，响应头 `Cache-Control: no-store`：
+
+```json
+{"count":1}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `count` | integer | 本次全表同步成功保存的用户画像总数，严格等于提交列表 `portraits` 的长度。 |
+
+### 错误响应
+
+| 状态码 | 响应 | 条件 |
+| --- | --- | --- |
+| `401` | `{"detail":"令牌缺失、无效或已过期"}` | 无有效平台令牌，携带 `WWW-Authenticate: Bearer`。 |
+| `403` | `{"detail":"仅 knowledge-accumulation 平台可以执行此操作"}` | 非 `knowledge-accumulation` 平台调用。 |
+| `422` | FastAPI 校验错误列表或业务 `detail` 字符串 | `userid` 空白/超长/重复、三分区元素空白或为 `null`、`updated_at` 缺时区或类型非法、携带额外字段。 |
+| `503` | `{"detail":"用户存储服务暂不可用，操作结果可能不确定，请稍后核对"}` | Redis 故障或写入结果不确定。 |
+
+### 请求示例
+
+```bash
+curl -X POST 'http://127.0.0.1:22000/middleware-service/api/user/portraits/full-table' \
+  -H 'Authorization: Bearer replace-with-knowledge-accumulation-access-token' \
+  -H 'Content-Type: application/json' \
+  -d '{"portraits":[{"userid":"zhangsan","preference":["答复先给结论再给依据"],"work_scope":["负责知识平台后端架构研发"],"recent_work":["推进主用户画像三分区改造"],"updated_at":"2026-12-08T10:30:00+08:00"}]}'
+```
+
+### 行为与边界
+
+- 按全表替换语义在单个 Lua 脚本中原子执行 `DEL {key_prefix}:users:portraits` 后写入当批全部条目；未包含在本次请求中的用户旧画像自动清除，传入 `{"portraits":[]}` 时清空全部画像并返回 `{"count":0}`。
+- 画像 Hash 独立于 `{key_prefix}:users:profiles` 与登录缓存键，不设 TTL，不触碰用户基础资料、登录状态、登录 TTL 或平台管理员集合。
+- 校验先于 Redis 写入执行，任何字段校验或重复 `userid` 失败均不会破坏现有画像缓存。
 
 ---
 
@@ -141,7 +203,7 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/user/update' \
 
 ### 行为与边界
 
-已有用户仅修改提供的资料字段；不存在时校验完整资料后新增。校验失败时不修改任何数据。资料更新不会创建、撤销或续期用户登录状态，用户成功登录后由 knowledge-accumulation 单独写入登录缓存；本接口也不会续期平台会话。标记为离职不撤销用户 token，不阻止新的成功登录通知，也不修改文件权限或平台管理员；调用方可读取状态后执行自身业务规则。
+已有用户仅修改提供的资料字段；不存在时校验完整资料后新增。校验失败时不修改任何数据。资料更新不会创建、撤销或续期用户登录状态，不会影响 `{key_prefix}:users:portraits` 中已保存的个人画像；用户成功登录后由 knowledge-accumulation 单独写入登录缓存；本接口也不会续期平台会话。标记为离职不撤销用户 token，不阻止新的成功登录通知，也不修改文件权限或平台管理员；调用方可读取状态后执行自身业务规则。
 
 ---
 
@@ -337,7 +399,7 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/user/file-permission
 
 ## 按用户标识查询基础资料
 
-`POST /middleware-service/api/user/info`，携带 `userid`，由中间件只读返回该用户的基础资料（`userid`、`username`、`departments`、`employment_status`），适用于仅持有 `userid` 的跨平台展示、反馈分流或运维工单反查场景。
+`POST /middleware-service/api/user/info`，携带 `userid`，由中间件只读联合返回该用户的基础资料（`userid`、`username`、`departments`、`employment_status`）以及主用户三分区画像（`portrait`），适用于仅持有 `userid` 的跨平台展示、智能问答个性化上下文注入、反馈分流或运维工单反查场景。
 
 ### 认证方式
 
@@ -353,14 +415,34 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/user/file-permission
 
 ### 成功响应
 
-状态码 `200`，媒体类型 `application/json`，响应头 `Cache-Control: no-store`。仅返回以下四个基础资料字段，不返回跨平台 `permissions` 映射、用户 `access_token`、`is_logged_in` 或 `ttl`：
+状态码 `200`，媒体类型 `application/json`，响应头 `Cache-Control: no-store`。返回以下基础资料字段与可选的 `portrait` 画像对象，不返回跨平台 `permissions` 映射、用户 `access_token`、`is_logged_in` 或 `ttl`：
+
+存在画像记录时：
 
 ```json
 {
-  "userid": "user-001",
-  "username": "审核员甲",
-  "departments": ["财务部", "采购部"],
-  "employment_status": "employed"
+  "userid": "zhangsan",
+  "username": "张三",
+  "departments": ["平台研发部"],
+  "employment_status": "employed",
+  "portrait": {
+    "preference": ["答复先给结论再给依据"],
+    "work_scope": ["负责知识平台后端架构研发"],
+    "recent_work": ["推进主用户画像三分区改造"],
+    "updated_at": "2026-12-08T10:30:00+08:00"
+  }
+}
+```
+
+尚无画像记录时，`portrait` 返回 `null`：
+
+```json
+{
+  "userid": "zhangsan",
+  "username": "张三",
+  "departments": ["平台研发部"],
+  "employment_status": "employed",
+  "portrait": null
 }
 ```
 
@@ -370,15 +452,20 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/user/file-permission
 | `username` | string | 用户展示名称。 |
 | `departments` | string[] | 用户所属部门名称列表；无部门或旧资料缺字段时为 `[]`。 |
 | `employment_status` | string | 任职状态：`employed`（在职）或 `resigned`（离职）；旧资料缺字段时为 `employed`。 |
+| `portrait` | object / null | 主用户三分区画像对象；用户尚无画像记录时为 `null`。 |
+| `portrait.preference` | string[] | 用户偏好区记录正文列表。 |
+| `portrait.work_scope` | string[] | 用户主要工作范围区记录正文列表。 |
+| `portrait.recent_work` | string[] | 用户近期工作区记录正文列表。 |
+| `portrait.updated_at` | string (ISO-8601 datetime) | 画像最近一次全表同步时间戳（带时区）。 |
 
 ### 错误响应
 
 | 状态码 | 响应 | 条件 |
 | --- | --- | --- |
 | `401` | `{"detail":"令牌缺失、无效或已过期"}` | 无有效平台令牌，携带 `WWW-Authenticate: Bearer`。 |
-| `404` | `{"detail":"用户不存在"}` | 指定 `userid` 在 Redis 资料总表中不存在。 |
+| `404` | `{"detail":"用户不存在"}` | 指定 `userid` 在 Redis 资料总表中不存在（即使画像 Hash 中存在孤立记录仍返回 404）。 |
 | `422` | FastAPI 标准 `detail` 校验列表 | `userid` 缺失、类型错误、空白或携带额外字段。 |
-| `503` | `{"detail":"用户存储服务暂不可用，操作结果可能不确定，请稍后核对"}` | Redis 不可用、资料 JSON 异常或索引与正文 `userid` 不一致。 |
+| `503` | `{"detail":"用户存储服务暂不可用，操作结果可能不确定，请稍后核对"}` | Redis 不可用、资料或画像 JSON 异常、或索引与正文 `userid` 不一致。 |
 
 ### 请求示例
 
@@ -391,4 +478,4 @@ curl -X POST 'http://127.0.0.1:22000/middleware-service/api/user/info' \
 
 ### 行为与边界
 
-每次通过现有 Redis 资料 Hash 的单次 `HGET` 读取当前权威快照，不经过用户 token 索引或登录状态键，不改变登录 TTL；离职用户仍可正常查询并返回 `employment_status="resigned"`。不返回任何平台文件权限，如需查询用户在当前平台的文件访问等级，请调用[查询用户在本平台的文件权限](#查询用户在本平台的文件权限)。具体实现见[用户 Redis 缓存](../capability/application/user-cache.md#按用户标识查询基础资料)。
+每次通过 Redis 事务管道同时对 `{key_prefix}:users:profiles` 与 `{key_prefix}:users:portraits` 执行单次 `HGET` 读取当前权威快照，不经过用户 token 索引或登录状态键，不改变登录 TTL；离职用户仍可正常查询并返回 `employment_status="resigned"`。不返回任何平台文件权限，如需查询用户在当前平台的文件访问等级，请调用[查询用户在本平台的文件权限](#查询用户在本平台的文件权限)。具体实现见[用户 Redis 缓存](../capability/application/user-cache.md#按用户标识查询基础资料)。

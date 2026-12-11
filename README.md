@@ -9,11 +9,12 @@
 ## 当前能力
 
 - **平台认证**：启动时将 YAML 平台白名单加载至内存，通过平台代号和密钥登录；后续接口统一使用 Bearer Token 识别调用平台，注册中心可只读验证其他平台令牌。
-- **用户缓存**：knowledge-accumulation 与注册中心可维护用户总表，knowledge-accumulation 写入成功登录缓存，注册中心维护单用户增量资料；资料支持多部门名称列表及在职/离职标识，全表注册和用户信息查询返回任职状态，并提供按 `userid` 只读查询基础资料与仅返回调用平台文件等级的只读查询；以 `userid` 为索引存入 Redis，登录缓存按统一 TTL 自动失效，其他平台按用户 `access_token` 查询有效登录并续期；详见[用户 Redis 缓存](description/capability/application/user-cache.md)。
+- **用户缓存**：knowledge-accumulation 与注册中心可维护用户总表，knowledge-accumulation 写入成功登录缓存并全量同步主用户三分区画像，注册中心维护单用户增量资料；资料支持多部门名称列表及在职/离职标识，全表注册和用户信息查询返回任职状态，并提供按 `userid` 只读联合查询基础资料与主用户画像（`portrait`）及仅返回调用平台文件等级的只读查询；以 `userid` 为索引存入 Redis，登录缓存按统一 TTL 自动失效，总表移除表外用户时同步级联清理其登录缓存与画像，其他平台按用户 `access_token` 查询有效登录并续期；详见[用户 Redis 缓存](description/capability/application/user-cache.md)。
 - **平台管理员缓存**：以平台代码维护多个管理员 userid，使用 Redis Set 去重，提供 knowledge-accumulation 与注册中心可调用的全量更新接口、注册中心专用的增删接口、当前平台管理员列表和内部成员判断方法，见[平台管理员缓存](description/capability/application/platform-admin-cache.md)。
 - **会话保活**：心跳延长会话有效期，定期清理失活平台，并释放其 Stream 客户端资源；同一平台仅允许一个有效登录会话。
 - **消息流转**：支持入库申请、入库审核结果、删除申请、删除审批结果和文件权限调整五个流，每个流提供 `publish`、`pull`、`ack` 接口。
 - **用户反馈与处理结果**：面向运维平台（`ops-platform`）与各业务子平台提供双链路解耦能力：上行支持全局反馈通道开关、未结清批次续接、一人一平台一批次限一条原子提交、多截图转存与流式下载，以及结批后缓存与磁盘统一清理；下行支持按目标子平台独立维护标准 FIFO 处理结果队列（单条发布去重、带租约认领与确认），见[用户反馈与处理结果 API](description/api/feedback.md)。
+- **创意提审与处理结果**：面向创意园（`idea-garden`）与运维平台（`ops-platform`）提供纯 JSON 双向 Redis FIFO 队列（六个 HTTP 接口）：上行传递多版本打包提审包并按 `submission_id` 原子去重，下行传递 `returned` / `rejected` / `adopted_landing` / `landed` 处理结果并按 `(submission_id, status)` 去重，支持单条租约、过期回队头与确认回执幂等，见[创意提审与处理结果 API](description/api/idea-submission.md)。
 - **平台 A2A**：广播、首次单聊和续聊共用 Redis 请求队列；首次结果按广播 ID 聚合读取和整轮关闭，带 response_id 的定向请求结果进入单聊反馈流，由顶层按独立窗口持续领取、逐条确认。回复写入自动完成子平台原请求，无需 requests/ack，见[平台 A2A API](description/api/platform-a2a.md)。
 - **消费确认**：有界批量预取、逐条交付；处理完成后显式确认，由 RabbitMQ 保存消费进度，结果流按目标平台过滤。
 - **发布去重**：依据业务标识和实际接收方的消费进度，拒绝尚未确认消息的重复发布。
@@ -139,6 +140,8 @@ platforms:
 | `FEEDBACK_MAX_FILES` / `FEEDBACK_MAX_FILE_BYTES` | `5` / `10485760`，单条用户反馈最多截图数及单张图片上限（10 MiB） |
 | `FEEDBACK_MAX_ITEMS_PER_BATCH` / `FEEDBACK_BATCH_ACK_RECEIPT_TTL_SECONDS` | `5000` / `86400`，单活跃批次容量上限与结批 ack 回执保留秒数 |
 | `FEEDBACK_RESULT_MAX_PER_PLATFORM` / `FEEDBACK_RESULT_LEASE_SECONDS` / `FEEDBACK_RESULT_RECEIPT_TTL_SECONDS` | `1000` / `300` / `86400`，子平台处理结果队列容量、单条认领租约及 ack 回执保留秒数 |
+| `IDEA_SUBMISSION_SOURCE_PLATFORM_CODE` | `idea-garden`，创意园平台代号（对应平台 YAML 的 code） |
+| `IDEA_SUBMISSION_QUEUE_MAX_SIZE` / `IDEA_SUBMISSION_LEASE_SECONDS` / `IDEA_SUBMISSION_RECEIPT_TTL_SECONDS` | `1000` / `300` / `86400`，创意提审与处理结果双向队列容量、认领租约与回执保留秒数 |
 | `*_CACHE_MAX_MESSAGES` / `*_CACHE_MAX_BYTES` | 五类消费缓存分别配置，默认每平台每流 100 条、4 MiB 原始消息 |
 
 `RABBITMQ_STREAM_MAX_AGE` 和 `RABBITMQ_STREAM_MAX_LENGTH_BYTES` 当前仅预留配置，尚未接入流保留策略，不会自动限制消息保存期限或容量。

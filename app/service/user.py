@@ -1,5 +1,6 @@
 """用户资料和登录状态存储于 Redis，资料维护与登录 TTL 独立。"""
 
+from datetime import datetime
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -31,6 +32,11 @@ Departments = Annotated[
     list[DepartmentName], Field(strict=True, json_schema_extra={"uniqueItems": True}),
     AfterValidator(reject_duplicate_departments),
 ]
+PortraitEntry = Annotated[
+    str, StringConstraints(strict=True, strip_whitespace=True, min_length=1),
+    Field(description="单条主用户画像正文，必须为字符串，去除首尾空白后至少包含 1 个字符。"),
+]
+PortraitEntries = Annotated[list[PortraitEntry], Field(strict=True)]
 
 
 class UserKey(BaseModel):
@@ -89,10 +95,47 @@ class UserFilePermission(BaseModel):
     file_level: int | None = Field(strict=True, ge=0, description="用户在认证调用平台的文件访问等级，严格非负整数，显式 0 有效；用户未登记或无本平台权限键时为 null，不返回其他平台映射。")
 
 
+class UserPortrait(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    preference: PortraitEntries = Field(default_factory=list, description="用户偏好区记录正文列表，允许为空数组或同分区重复文案。")
+    work_scope: PortraitEntries = Field(default_factory=list, description="用户主要工作范围区记录正文列表，允许为空数组或同分区重复文案。")
+    recent_work: PortraitEntries = Field(default_factory=list, description="用户近期工作区记录正文列表，允许为空数组或同分区重复文案。")
+    updated_at: datetime = Field(description="画像同步生成时间戳（ISO-8601），必须包含时区信息。")
+
+    @field_validator("updated_at", mode="before")
+    @classmethod
+    def reject_numeric_timestamp(cls, value):
+        # 拒绝整数或浮点时间戳被隐式转换为 UTC datetime，强制要求明确带时区的 ISO-8601 时间字符串或 datetime 对象。
+        if isinstance(value, (int, float, bool)):
+            raise ValueError("画像同步时间必须为带时区的 ISO-8601 时间字符串，不能为数字或布尔值。")
+        return value
+
+    @field_validator("updated_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("画像同步时间必须包含时区信息。")
+        return value
+
+
+class UserPortraitSyncItem(UserPortrait):
+    userid: str = Field(strict=True, min_length=1, max_length=128, description="主用户全局唯一字符串标识，1 到 128 个字符，非空且不全为空白。")
+
+    @field_validator("userid")
+    @classmethod
+    def reject_blank_userid(cls, value: str) -> str:
+        # 保持与 UserKey 及 Redis Hash field 精确一致，仅校验非纯空白，不自动裁剪首尾字符。
+        if not value.strip():
+            raise ValueError("用户标识不能仅包含空白字符。")
+        return value
+
+
 class UserBasicInfo(UserKey):
     username: str = Field(min_length=1, description="用户展示名称。")
     departments: Departments = Field(default_factory=list, description="用户所属的部门名称列表；无部门或旧资料缺少该字段时为 []，不表示文件权限或管理员身份。")
     employment_status: EmploymentStatus = Field(default="employed", description="用户任职状态：employed 在职，resigned 离职；旧资料缺少该字段时为 employed。不改变登录有效性或权限。")
+    portrait: UserPortrait | None = Field(default=None, description="主用户三分区画像（preference、work_scope、recent_work、updated_at）；用户尚无画像记录时为 null。")
 
 
 class UserInfoPatch(UserKey):
@@ -165,6 +208,30 @@ class UserService:
             if user.permissions.keys() - self._platform_codes:
                 raise ValueError("用户权限包含未配置的平台代号。")
 
+    def validate_portraits(self, portraits: list[UserPortraitSyncItem]) -> None:
+        seen = set()
+        for item in portraits:
+            if item.userid in seen:
+                raise ValueError("同一批用户画像更新不能包含重复 userid。")
+            seen.add(item.userid)
+
+    @staticmethod
+    def _encode_portrait(portrait: UserPortrait) -> str:
+        # 仅持久化三分区列表与更新时间，避免在 value 中冗余写入 userid。
+        return UserPortrait(
+            preference=portrait.preference,
+            work_scope=portrait.work_scope,
+            recent_work=portrait.recent_work,
+            updated_at=portrait.updated_at,
+        ).model_dump_json()
+
+    @staticmethod
+    def _decode_portrait(raw: str) -> UserPortrait:
+        try:
+            return UserPortrait.model_validate_json(raw)
+        except ValueError:
+            raise UserStorageUnavailableError() from None
+
     @staticmethod
     def _encode(user: UserInfo) -> str:
         # 用户资料与登录键分开，资料 JSON 不包含登录状态或有效期。
@@ -183,6 +250,10 @@ class UserService:
     async def replace_all(self, users: list[UserInfo]) -> int:
         self.validate_updates(users)
         return await self._store.replace_all({user.userid: self._encode(user) for user in users})
+
+    async def replace_all_portraits(self, portraits: list[UserPortraitSyncItem]) -> int:
+        self.validate_portraits(portraits)
+        return await self._store.replace_all_portraits({item.userid: self._encode_portrait(item) for item in portraits})
 
     async def update_info(self, update: UserInfoPatch) -> UserProfile:
         # 以原始资料比较并交换，防止两个并发的部分字段更新相互覆盖。
@@ -216,17 +287,20 @@ class UserService:
 
     async def get_basic_info(self, userid: str) -> UserBasicInfo | None:
         userid = UserKey(userid=userid).userid
-        profile = await self.get_info(userid)
-        if profile is None:
+        profile_raw, portrait_raw = await self._store.get_info_with_portrait(userid)
+        if profile_raw is None:
             return None
+        profile = self._decode(profile_raw)
         if profile.userid != userid:
             # 权威资料的索引和正文身份不一致时拒绝返回，避免错用另一用户资料。
             raise UserStorageUnavailableError()
+        portrait = self._decode_portrait(portrait_raw) if portrait_raw is not None else None
         return UserBasicInfo(
             userid=profile.userid,
             username=profile.username,
             departments=list(profile.departments),
             employment_status=profile.employment_status,
+            portrait=portrait,
         )
 
     async def get_file_permission(self, userid: str, platform_code: str) -> UserFilePermission:

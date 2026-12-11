@@ -16,6 +16,7 @@
 | [删除平台管理员](platform.md#删除平台管理员) | `POST` | `/middleware-service/api/platform/admins/remove` |
 | [查询当前平台管理员](platform.md#查询当前平台管理员) | `GET` | `/middleware-service/api/platform/admins/list` |
 | [重建用户信息总表](user.md#重建用户信息总表) | `POST` | `/middleware-service/api/user/full-table` |
+| [全量同步主用户三分区画像](user.md#全量同步主用户三分区画像) | `POST` | `/middleware-service/api/user/portraits/full-table` |
 | [更新单个用户信息](user.md#更新单个用户信息) | `POST` | `/middleware-service/api/user/update` |
 | [写入用户登录缓存](user.md#写入用户登录缓存) | `PUT` | `/middleware-service/api/user/login-cache` |
 | [查询并续期用户登录缓存](user.md#查询并续期用户登录缓存) | `POST` | `/middleware-service/api/user/login-cache` |
@@ -54,11 +55,19 @@
 | [发布反馈处理结果](feedback.md#发布反馈处理结果) | `POST` | `/middleware-service/api/feedback-results/publish` |
 | [认领一条反馈处理结果](feedback.md#认领一条反馈处理结果) | `POST` | `/middleware-service/api/feedback-results/pull` |
 | [确认反馈处理结果](feedback.md#确认反馈处理结果) | `POST` | `/middleware-service/api/feedback-results/ack` |
+| [发布创意提审包](idea-submission.md#发布创意提审包) | `POST` | `/middleware-service/api/idea-submissions/publish` |
+| [认领一条创意提审包](idea-submission.md#认领一条创意提审包) | `POST` | `/middleware-service/api/idea-submissions/pull` |
+| [确认创意提审包已消费](idea-submission.md#确认创意提审包已消费) | `POST` | `/middleware-service/api/idea-submissions/ack` |
+| [发布创意提审处理结果](idea-submission.md#发布创意提审处理结果) | `POST` | `/middleware-service/api/idea-submission-results/publish` |
+| [认领一条创意提审处理结果](idea-submission.md#认领一条创意提审处理结果) | `POST` | `/middleware-service/api/idea-submission-results/pull` |
+| [确认创意提审处理结果已消费](idea-submission.md#确认创意提审处理结果已消费) | `POST` | `/middleware-service/api/idea-submission-results/ack` |
 
 
 用户资料支持 employment_status（在职/离职）：全表注册返回逐用户状态，增量更新和登录查询响应携带当前状态；仅记录资料，不改变登录或权限判断，详见[用户 API](user.md)。
 
 用户反馈与处理结果九个接口均已接入：运维平台开关通道、整批拉取、流式下载截图及结批清理；业务子平台探测通道、按一人一平台一批次限一条提交反馈，并按独立 FIFO 队列单条认领和确认处理结果，两条链路生命周期完全解耦，详见[用户反馈与处理结果 API](feedback.md)与[读取用户反馈截图](resource.md#读取用户反馈截图)。
+
+创意提审与处理结果六个接口均已接入：创意园向运维平台发送多版本打包提审包，运维平台回传多阶段审核与落地结果；两条 Redis FIFO 队列各自独立维护单条认领租约、回执幂等与防重投，详见[创意提审与处理结果 API](idea-submission.md)。
 
 平台 A2A 七个接口均已接入 Redis：统一请求发布和领取，回复发布时按原请求是否携带 response_id 分流并自动完成请求；首次结果通过 replies/pull、replies/ack 聚合读取和关闭，定向单聊结果通过 direct-replies/pull、direct-replies/ack 持续领取和逐条确认，顶层窗口独立。无 requests/ack，详见[平台 A2A API](platform-a2a.md)。
 

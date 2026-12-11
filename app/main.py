@@ -10,6 +10,7 @@ from redis.exceptions import RedisError
 
 from app.config.consumer import load_consumer_cache_settings
 from app.config.feedback import load_feedback_settings
+from app.config.idea_submission import load_idea_submission_settings
 from app.config.platform_a2a import load_platform_a2a_settings
 from app.config.platform import load_platforms_from_env
 from app.config.stream import load_stream_settings
@@ -35,10 +36,14 @@ from app.infrastructure.redis_platform_admin import RedisPlatformAdminStore
 from app.infrastructure.redis_feedback import (
     FeedbackStorageUnavailableError, RedisFeedbackResultStore, RedisFeedbackStore,
 )
+from app.infrastructure.redis_idea_submission import (
+    IdeaSubmissionStorageUnavailableError, RedisIdeaFifoQueueStore,
+)
 from app.infrastructure.redis_platform_a2a import RedisPlatformA2AStore, PlatformA2AStorageUnavailableError
 from app.service.platform_a2a import PlatformA2AService
 from app.service.feedback import FeedbackResultService, FeedbackService
 from app.service.feedback_file import FeedbackFileStore
+from app.service.idea_submission import IdeaSubmissionResultService, IdeaSubmissionService
 from app.service.platform_admin import PlatformAdminService
 from app.service.user import UserService
 from app.service.platform_session import PlatformSessionService
@@ -56,6 +61,9 @@ async def lifespan(application: FastAPI):
     user_settings = load_user_cache_settings()
     redis_settings = load_redis_settings()
     feedback_settings = load_feedback_settings()
+    idea_submission_settings = load_idea_submission_settings()
+    if idea_submission_settings.source_platform_code == feedback_settings.ops_platform_code:
+        raise ValueError("IDEA_SUBMISSION_SOURCE_PLATFORM_CODE 不能与 FEEDBACK_OPS_PLATFORM_CODE 相同。")
     platform_a2a_settings = load_platform_a2a_settings()
     redis_client = create_redis_client(redis_settings)
     application.state.redis = redis_client
@@ -141,6 +149,7 @@ async def lifespan(application: FastAPI):
         )
         application.state.registry_platform_code = stream_settings.registry_platform_code
         application.state.ops_platform_code = feedback_settings.ops_platform_code
+        application.state.idea_submission_source_platform_code = idea_submission_settings.source_platform_code
         application.state.feedbacks = FeedbackService(
             RedisFeedbackStore(
                 redis_client,
@@ -164,6 +173,30 @@ async def lifespan(application: FastAPI):
             ),
             application.state.platforms,
             ops_platform_code=feedback_settings.ops_platform_code,
+        )
+        application.state.idea_submissions = IdeaSubmissionService(
+            RedisIdeaFifoQueueStore(
+                redis_client,
+                redis_settings.key_prefix,
+                "idea-submission",
+                max_size=idea_submission_settings.queue_max_size,
+                lease_seconds=idea_submission_settings.lease_seconds,
+                receipt_ttl_seconds=idea_submission_settings.receipt_ttl_seconds,
+            ),
+            application.state.platforms,
+            ops_platform_code=feedback_settings.ops_platform_code,
+        )
+        application.state.idea_submission_results = IdeaSubmissionResultService(
+            RedisIdeaFifoQueueStore(
+                redis_client,
+                redis_settings.key_prefix,
+                "idea-submission-result",
+                max_size=idea_submission_settings.queue_max_size,
+                lease_seconds=idea_submission_settings.lease_seconds,
+                receipt_ttl_seconds=idea_submission_settings.receipt_ttl_seconds,
+            ),
+            application.state.platforms,
+            source_platform_code=idea_submission_settings.source_platform_code,
         )
         application.state.platform_a2a = PlatformA2AService(
             RedisPlatformA2AStore(redis_client, redis_settings.key_prefix, platform_a2a_settings),
@@ -207,6 +240,11 @@ def create_app() -> FastAPI:
     async def feedback_storage_unavailable(request: Request, error: FeedbackStorageUnavailableError):
         return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"},
                             content={"detail": "用户反馈存储暂不可用或操作结果不确定，请稍后重试或核对当前状态"})
+
+    @application.exception_handler(IdeaSubmissionStorageUnavailableError)
+    async def idea_submission_storage_unavailable(request: Request, error: IdeaSubmissionStorageUnavailableError):
+        return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"},
+                            content={"detail": "创意提审队列存储暂不可用或操作结果不确定，请稍后重试或核对当前状态"})
 
     application.include_router(router, prefix=API_PREFIX)
     return application

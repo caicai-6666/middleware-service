@@ -17,6 +17,7 @@ from app.router.user import router as user_router
 from app.router.file_permission import router as file_permission_router
 from app.router.platform_a2a import router as platform_a2a_router
 from app.router.feedback import feedback_router, feedback_result_router
+from app.router.idea_submission import idea_submission_router, idea_submission_result_router
 
 router = APIRouter()
 router.include_router(health_router)
@@ -32,3 +33,5 @@ router.include_router(file_permission_router)
 router.include_router(platform_a2a_router)
 router.include_router(feedback_router)
 router.include_router(feedback_result_router)
+router.include_router(idea_submission_router)
+router.include_router(idea_submission_result_router)

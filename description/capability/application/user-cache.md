@@ -22,6 +22,7 @@
 | Redis Key | 类型 | 内容及有效期 |
 | --- | --- | --- |
 | `middleware-service:users:profiles` | Hash | field 为 userid，value 为完整用户资料 JSON；不设 TTL。 |
+| `middleware-service:users:portraits` | Hash | field 为 userid，value 为主用户三分区画像 JSON（不含 `userid`）；不设 TTL，随画像全表同步重建，并在总表移除用户时级联清理。 |
 | `middleware-service:users:login:<userid>` | String | 值为该用户的 access_token；按统一 TTL 自动过期。 |
 | `middleware-service:users:token:<access_token>` | String | 值为 userid，供用户 token 查询；与登录记录同时写入、续期和过期。 |
 | `middleware-service:users:revision` | String | 资料版本随机标识，每次资料写入变化，保护总表替换并发一致性。 |
@@ -71,12 +72,13 @@
 | 方法 | 行为 |
 | --- | --- |
 | `await get_info(userid)` | 查询资料，缺失返回 None，与登录 TTL 无关。 |
-| `await get_basic_info(userid)` | 只读权威资料，返回最小基础资料（`userid`、`username`、`departments`、`employment_status`）；不存在返回 None，不读取登录键或暴露权限。 |
+| `await get_basic_info(userid)` | 只读联合查询权威资料与三分区画像，返回基础资料（`userid`、`username`、`departments`、`employment_status`）及可选 `portrait`；用户不存在返回 None，不读取登录键或暴露权限。 |
 | `await get_file_permission(userid, platform_code)` | 只读权威资料，返回该用户在认证平台的文件等级；未登记或无键为未授权，显式 0 有效，不读取登录或管理员键。 |
 | `await get(userid)` | 读取资料与有效登录快照，不续期；无有效登录返回 None。 |
 | `await is_login_valid(userid)` | 只读登录有效性判断，不续期。 |
 | `await touch_login(access_token)` | 查询并原子续期有效登录。 |
-| `await replace_all(users)` | 原子替换总表并清理被移除用户的登录键。 |
+| `await replace_all(users)` | 原子替换总表并清理被移除用户的登录键与画像记录，保留表内已有用户的画像。 |
+| `await replace_all_portraits(portraits)` | 全量校验并原子重建 `{key_prefix}:users:portraits`，支持空数组清空全部画像。 |
 | `await update_info(user)` | 部分资料合并、比较后写入。 |
 | `await create_login(userid, access_token)` | knowledge-accumulation 平台的成功登录通知，要求资料存在，原子绑定用户 token 并设置双向映射的 TTL。 |
 
@@ -100,9 +102,19 @@
 
 `app/router/user.py` 的 `query_user_basic_info` 使用 `require_platform` 认证，JSON body 复用 `UserKey`，只接受非空白 `userid`；所有有效登录平台均可调用，不使用用户 `access_token`。
 
-`UserService.get_basic_info` 复用 `get_info` 的单次 Redis `HGET`，解码后核对资料正文 `userid` 与查询标识一致（不一致或资料损坏时抛出 `UserStorageUnavailableError` 返回 503）；用户不存在时返回 `None`，由路由层映射为 `404`。响应模型 `UserBasicInfo` 仅包含 `userid`、`username`、`departments` 和 `employment_status` 四个字段，不返回 `permissions`、用户令牌或登录状态。
+`UserService.get_basic_info` 通过 `RedisUserStore.get_info_with_portrait` 在单个 Redis 事务管道中并发读取 `{key_prefix}:users:profiles` 与 `{key_prefix}:users:portraits`。用户基础资料不存在时返回 `None`，由路由层映射为 `404`（即使存在孤立画像也不返回）；解码基础资料并核对正文 `userid` 与查询标识一致（不一致、资料损坏或画像 JSON 损坏时抛出 `UserStorageUnavailableError` 返回 503）。若存在画像则填充 `portrait`，否则返回 `portrait=None`。响应模型 `UserBasicInfo` 包含 `userid`、`username`、`departments`、`employment_status` 和 `portrait`，不返回 `permissions`、用户令牌或登录状态。
 
-查询与登录 TTL 完全独立，不会创建、续期或撤销双向登录映射；缺失新字段的历史资料按 `departments=[]` 与 `employment_status="employed"` 只读兼容解码。无需新增 Redis 键、运行配置或依赖。
+查询与登录 TTL 完全独立，不会创建、续期或撤销双向登录映射；缺失新字段的历史资料按 `departments=[]` 与 `employment_status="employed"` 只读兼容解码。
+
+---
+
+## 主用户三分区画像
+
+`knowledge-accumulation` 通过 `POST /middleware-service/api/user/portraits/full-table` 定时全量同步各主用户的三分区画像（`preference`、`work_scope`、`recent_work`、`updated_at`）。由于注册中心（`registry`）同样调用 `/api/user/full-table` 但不掌握个人助理画像，中间件刻意采用「写入接口独立、读取接口合并」的设计：
+
+- **独立存储与重建**：画像单独保存于 `{key_prefix}:users:portraits` Hash，key 为 `userid`，value 仅保存四字段 JSON（不冗余存储 `userid`）；`replace_all_portraits` 使用 `_REPLACE_PORTRAITS` Lua 脚本先 `DEL` 再批量 `HSET`，支持空数组 `[]` 彻底清空，且不修改 `profiles_key` 或登录 TTL。
+- **级联清理与防误清**：`_REPLACE` 在替换用户总表并移除表外用户登录键的同一原子脚本中对被移除表外用户执行 `HDEL {key_prefix}:users:portraits`；表内保留用户的画像及 `POST /api/user/update` 单用户增量更新均不会覆盖或清除已有画像。
+- **权限与参数边界**：`POST /api/user/portraits/full-table` 仅放行 `knowledge-accumulation`（其余平台含注册中心返回 403）；要求 `userid` 长度 `1..128` 且非纯空白（不自动 strip）且批次内不重复，三分区列表元素均为严格字符串（strip 后至少 1 字符、允许空数组与同分区重复文案），`updated_at` 必须为带时区的 ISO-8601 时间（拒绝无时区时间及数字/布尔时间戳）。
 
 ---
 
@@ -148,3 +160,5 @@
 2026-11-09 提交前复验：上述任职状态、多部门和文件权限共 29 项回归全部通过，继续使用随机测试前缀隔离真实 Redis 数据；部署说明已同步任职状态响应及兼容边界，无新增部署参数。
 
 2026-11-30 按用户标识查询基础资料扩展：新增 `POST /middleware-service/api/user/info` 及对应的 `tests/test_user_basic_info.py`（覆盖认证隔离、最小字段输出、登录 TTL 解耦、旧 JSON 兼容、404/422/503 边界及 OpenAPI 字段校验）。
+
+2026-12-08 主用户三分区画像同步与联合查询扩展：新增 `POST /middleware-service/api/user/portraits/full-table` 并在 `/api/user/info` 联合返回可选 `portrait`；补充本机忽略测试 `tests/test_user_portraits.py` 并更新 `tests/test_user_basic_info.py`，使用本机 Redis、随机测试前缀与真实 ASGI 路由完成 21 项回归测试（包含画像权限隔离 401/403、全量覆盖与空表清空、有/无画像与 404 边界、总表移除表外用户级联 `HDEL` 及增量更新不误清、`422`/`503` 校验边界、OpenAPI 描述检查及平台配置、反馈链路回归），全部通过且清理测试前缀。
