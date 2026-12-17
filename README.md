@@ -15,6 +15,8 @@
 - **消息流转**：支持入库申请、入库审核结果、删除申请、删除审批结果和文件权限调整五个流，每个流提供 `publish`、`pull`、`ack` 接口。
 - **用户反馈与处理结果**：面向运维平台（`ops-platform`）与各业务子平台提供双链路解耦能力：上行支持全局反馈通道开关、未结清批次续接、一人一平台一批次限一条原子提交、多截图转存与流式下载，以及结批后缓存与磁盘统一清理；下行支持按目标子平台独立维护标准 FIFO 处理结果队列（单条发布去重、带租约认领与确认），见[用户反馈与处理结果 API](description/api/feedback.md)。
 - **创意提审与处理结果**：面向创意园（`idea-garden`）与运维平台（`ops-platform`）提供纯 JSON 双向 Redis FIFO 队列（六个 HTTP 接口）：上行传递多版本打包提审包并按 `submission_id` 原子去重，下行传递 `returned` / `rejected` / `adopted_landing` / `landed` 处理结果并按 `(submission_id, status)` 去重，支持单条租约、过期回队头与确认回执幂等，见[创意提审与处理结果 API](description/api/idea-submission.md)。
+- **主 Agent 双向消息总线**：面向 `ops-platform` 与各业务应用主 Agent 提供应用无关的异步线性对话与提案（`proposal`）闭环总线（八个 HTTP 接口）：上行共用 `to-ops` 全局队列，下行按 `target_platform_code` 物理隔离 `to-app:{platform_code}` 队列，支持无映射 `message_id` 引用、双阶段幂等、租约自动回收与纯 PDF 临时文件中转清理，见[主 Agent 双向消息总线 API](description/api/agent-channel.md)。
+- **智能业务平台多群协作通道（`agent-group`）**：面向 `ops-platform` 与开启 `supports_agent_channel` 的智能业务平台提供多群协作底座（十一个 HTTP 接口）：内建全员大群 `lobby` 与运维托管专题群，采用全局有序群流 + 每平台独立游标与多群保序归并，内置显式 `@` 唤醒、禁言紧急刹车、滑窗频控与连续互 `@` 熔断护栏，见[智能平台多群协作 API](description/api/agent-group.md)。
 - **平台 A2A**：广播、首次单聊和续聊共用 Redis 请求队列；首次结果按广播 ID 聚合读取和整轮关闭，带 response_id 的定向请求结果进入单聊反馈流，由顶层按独立窗口持续领取、逐条确认。回复写入自动完成子平台原请求，无需 requests/ack，见[平台 A2A API](description/api/platform-a2a.md)。
 - **消费确认**：有界批量预取、逐条交付；处理完成后显式确认，由 RabbitMQ 保存消费进度，结果流按目标平台过滤。
 - **发布去重**：依据业务标识和实际接收方的消费进度，拒绝尚未确认消息的重复发布。
@@ -39,6 +41,7 @@ middleware-service/
 │   ├── ingestion-request/       # file/ 保存入库临时附件
 │   ├── deletion-request/        # file/ 仅兼容历史删除附件
 │   ├── feedback/                # file/ 保存用户反馈临时截图
+│   ├── agent-channel-files/     # 保存主 Agent 消息总线临时 PDF 附件
 │   ├── rabbitmq-dev/            # 历史开发目录占位
 │   └── redis-dev/               # 历史开发目录占位
 ├── description/                 # 接口、设计与运行文档
@@ -115,7 +118,7 @@ platforms:
     secret: "replace-with-platform-a-secret"
 ```
 
-平台表项可配置 `supports_a2a`（是否参与 A2A 协议）、`is_sub_management_platform`（是否为子管理平台）、`is_management_entry`（是否为管理平台入口）和 `supports_auto_ops`（是否参与自动化运维），均默认为 false；A2A 子平台须同时启用前两个标记。可用 `a2a_max_inflight`（严格整数 1～100，省略或 null 使用环境默认值）配置本平台的 A2A 请求或单聊反馈窗口，见[平台身份配置](description/capability/application/platform-config.md)。`GET /middleware-service/api/platform/list` 返回全部配置平台及这四个标记和 `a2aresponsibility` 职责说明，不改变现有登录、反馈和消息权限。参与 A2A 的子管理平台必须填写非空职责，例如 `a2aresponsibility: 负责解答合同相关问题。`，其他平台可省略，默认为空字符串。旧 show_in_list 字段已移除，升级时需从 YAML 删除；修改配置后重启生效。
+平台表项可配置 `supports_a2a`（是否参与 A2A 协议）、`is_sub_management_platform`（是否为子管理平台）、`is_management_entry`（是否为管理平台入口）、`supports_auto_ops`（是否参与自动化运维）和 `supports_agent_channel`（是否具备主 Agent 智能并接入 `ops-platform` 智能化管理总线），均默认为 false；A2A 子平台须同时启用前两个标记；非运维业务应用接入[主 Agent 双向消息总线](description/api/agent-channel.md)或[智能业务平台多群协作通道](description/api/agent-group.md)时均须显式开启 `supports_agent_channel: true`（否则返回 403）。可用 `a2a_max_inflight`（严格整数 1～100，省略或 null 使用环境默认值）配置本平台的 A2A 请求或单聊反馈窗口，见[平台身份配置](description/capability/application/platform-config.md)。`GET /middleware-service/api/platform/list` 返回全部配置平台及这五个标记和 `a2aresponsibility` 职责说明，不改变现有登录、反馈和消息权限。参与 A2A 的子管理平台必须填写非空职责，例如 `a2aresponsibility: 负责解答合同相关问题。`，其他平台可省略，默认为空字符串。旧 show_in_list 字段已移除，升级时需从 YAML 删除；修改配置后重启生效。
 
 示例密钥必须替换，各平台代号和密钥均须唯一。`RABBITMQ_REGISTRY_PLATFORM_CODE` 必须与注册中心的 `code` 一致。若配置位于其他位置，在启动进程前设置环境变量 `PLATFORM_CONFIG_PATH`，指定 YAML 路径。
 
@@ -142,6 +145,16 @@ platforms:
 | `FEEDBACK_RESULT_MAX_PER_PLATFORM` / `FEEDBACK_RESULT_LEASE_SECONDS` / `FEEDBACK_RESULT_RECEIPT_TTL_SECONDS` | `1000` / `300` / `86400`，子平台处理结果队列容量、单条认领租约及 ack 回执保留秒数 |
 | `IDEA_SUBMISSION_SOURCE_PLATFORM_CODE` | `idea-garden`，创意园平台代号（对应平台 YAML 的 code） |
 | `IDEA_SUBMISSION_QUEUE_MAX_SIZE` / `IDEA_SUBMISSION_LEASE_SECONDS` / `IDEA_SUBMISSION_RECEIPT_TTL_SECONDS` | `1000` / `300` / `86400`，创意提审与处理结果双向队列容量、认领租约与回执保留秒数 |
+| `AGENT_CHANNEL_LEASE_SECONDS` / `AGENT_CHANNEL_DEDUP_TTL_SECONDS` | `60` / `604800`，主 Agent 消息总线单条认领租约及发布/确认幂等保留秒数 |
+| `AGENT_CHANNEL_MAX_CONTENT_BYTES` / `AGENT_CHANNEL_MAX_QUEUE_DEPTH` | `262144` / `10000`，单条 `content` 正文上限（256 KiB）与单队列积压深度上限 |
+| `AGENT_CHANNEL_ALLOWED_PLATFORMS` | 默认空（允许全部已开启 `supports_agent_channel: true` 的非运维平台）；可选逗号分隔收紧应用接入白名单 |
+| `AGENT_CHANNEL_FILE_DIR` / `AGENT_CHANNEL_MAX_FILE_BYTES` / `AGENT_CHANNEL_MAX_ATTACHMENTS_PER_MESSAGE` | `data/agent-channel-files` / `20971520` / `5`，临时 PDF 存储目录、单文件上限（20 MiB）与单条消息最多附件数 |
+| `AGENT_CHANNEL_UNBOUND_FILE_TTL_SECONDS` / `AGENT_CHANNEL_FILE_TTL_SECONDS` / `AGENT_CHANNEL_JANITOR_INTERVAL_SECONDS` | `3600` / `604800` / `300`，未绑定 PDF 过期秒数、已绑定 PDF 保留秒数与孤儿文件扫描周期 |
+| `AGENT_GROUP_LOBBY_NAME` / `AGENT_GROUP_LOBBY_DESCRIPTION` | 默认大群（`lobby`）展示名称与用途说明 |
+| `AGENT_GROUP_MAX_CUSTOM_ROOMS` / `AGENT_GROUP_MAX_MEMBERS_PER_ROOM` | `100` / `50`，活跃专题群数量上限与单群最大业务平台成员数 |
+| `AGENT_GROUP_MAX_CONTENT_BYTES` / `AGENT_GROUP_MAX_MENTIONS_PER_MESSAGE` | `65536` / `20`，群消息 `content` 字节上限（64 KiB）与单条最多 `@` 数 |
+| `AGENT_GROUP_MAX_MESSAGES_PER_ROOM` / `AGENT_GROUP_MESSAGE_RETENTION_SECONDS` / `AGENT_GROUP_DEDUP_TTL_SECONDS` | `5000` / `2592000` / `604800`，单群保留条数、保留秒数（30 天）与幂等窗口（7 天） |
+| `AGENT_GROUP_RATE_LIMIT_WINDOW_SECONDS` / `AGENT_GROUP_RATE_LIMIT_MAX_MESSAGES` / `AGENT_GROUP_MAX_CONSECUTIVE_AGENT_TURNS` | `600` / `10` / `6`，业务平台滑窗限流与纯 Agent 连续互 `@` 唤醒熔断阈值 |
 | `*_CACHE_MAX_MESSAGES` / `*_CACHE_MAX_BYTES` | 五类消费缓存分别配置，默认每平台每流 100 条、4 MiB 原始消息 |
 
 `RABBITMQ_STREAM_MAX_AGE` 和 `RABBITMQ_STREAM_MAX_LENGTH_BYTES` 当前仅预留配置，尚未接入流保留策略，不会自动限制消息保存期限或容量。
@@ -222,7 +235,7 @@ Compose 同时部署 Redis，启用密码认证、AOF 持久化和独立命名�
 
 后端容器工作目录为 `/workspace`，监听 `8000`，默认单 worker、无热重载。平台 YAML 只读挂载至 `/data/platform-config/platform.yaml`，由 `PLATFORM_CONFIG_PATH` 指定。Compose 统一向 RabbitMQ 与后端注入凭据，后端通过内部地址 `rabbitmq:5552` 连接；生产配置不向宿主机发布 RabbitMQ 端口。
 
-RabbitMQ 容器幂等初始化五个流并通过健康检查后，后端再启动。已有部署增加流时需先重建并启动 RabbitMQ 镜像，再更新后端；已有消息及 offset 保留。RabbitMQ 数据、入库临时文件和历史删除附件分别使用持久卷。完整构建、挂载与账号维护说明见[应用容器镜像](description/capability/application/container-image.md)。
+RabbitMQ 容器幂等初始化五个流并通过健康检查后，后端再启动。已有部署增加流时需先重建并启动 RabbitMQ 镜像，再更新后端；已有消息及 offset 保留。RabbitMQ 数据、入库临时文件、历史删除附件、用户反馈截图以及主 Agent 总线临时 PDF 附件（`feedback-files` 与 `agent-channel-files`）分别使用持久卷。完整构建、挂载与账号维护说明见[应用容器镜像](description/capability/application/container-image.md)。
 
 ## 运行边界
 

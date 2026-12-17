@@ -134,6 +134,7 @@ class PlatformInfo(BaseModel):
     is_sub_management_platform: bool = Field(description="配置中声明的是否为子管理平台。")
     is_management_entry: bool = Field(description="配置中声明的是否作为管理平台入口。")
     supports_auto_ops: bool = Field(description="配置中声明的是否参与自动化运维。")
+    supports_agent_channel: bool = Field(description="配置中声明的是否具备主 Agent 智能并接入 ops-platform 智能化管理通道（agent-channel）。")
     a2aresponsibility: str = Field(description="平台在 A2A 协作中的职责；参与 A2A 的子管理平台为非空说明，其他平台未配置或未开启 A2A 时为空字符串。")
     is_alive: bool = Field(description="是否存在尚未过期的登录会话；不代表业务或 RabbitMQ 健康状态。")
 
@@ -153,6 +154,7 @@ async def list_platforms(
                      is_sub_management_platform=platform.is_sub_management_platform,
                      is_management_entry=platform.is_management_entry,
                      supports_auto_ops=platform.supports_auto_ops,
+                     supports_agent_channel=platform.supports_agent_channel,
                      a2aresponsibility=platform.a2aresponsibility)
         for platform in request.app.state.platforms.values()
     ]

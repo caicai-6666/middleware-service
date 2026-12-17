@@ -32,6 +32,10 @@
 | [用户反馈与结果队列服务](capability/application/feedback.md) | 双链路解耦、Redis Lua 原子限流与 FIFO 队列、截图零残留存储及环境配置。 |
 | [创意提审与处理结果接口](api/idea-submission.md) | 创意园向运维平台发布多版本提审包，以及运维平台回传多阶段处理结果的六个 FIFO 队列接口。 |
 | [创意提审与处理结果双向队列服务](capability/application/idea-submission.md) | 创意提审双向 Redis FIFO 队列、角色隔离、Lua 原子租约与回执去重机制及环境配置。 |
+| [主 Agent 双向消息总线接口](api/agent-channel.md) | 运维平台与业务应用主 Agent 双向异步对话、提案闭环及纯 PDF 临时中转八个接口。 |
+| [主 Agent 双向消息总线服务](capability/application/agent-channel.md) | 应用无关双向消息总线、物理隔离下行队列、Lua 原子租约与孤儿 PDF 清理机制。 |
+| [智能平台多群协作接口](api/agent-group.md) | 运维平台与智能业务平台之间的默认大群、专题群托管、纯 Markdown `@` 协作与游标拉取十一个接口。 |
+| [智能平台多群协作服务](capability/application/agent-group.md) | 多群有序流与独立游标、零历史回灌、防风暴限流熔断与 Redis Lua 实现。 |
 | [平台 A2A 接口](api/platform-a2a.md) | 统一请求、自动完成、广播反馈聚合与关闭、定向单聊反馈领取及逐条确认，共七个接口。 |
 | [平台 A2A 请求队列](capability/application/platform-a2a.md) | Redis 统一请求和两类反馈、子平台与顶层独立窗口、租约、背压、原子操作及验证。 |
 | [平台 A2A 联调与负载验证](capability/application/platform-a2a-validation.md) | 三项目真实模型联调、六子平台负载、容量恢复、连接池瓶颈及回执存储开销。 |

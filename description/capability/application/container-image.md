@@ -51,7 +51,7 @@ middleware-service-deploy/
 
 Compose 默认启动后端、RabbitMQ 和 Redis，后端等待两个中间件健康后启动。平台配置只读挂载；deploy 的 `.env` 中的 `RABBITMQ_USER`、`RABBITMQ_PASSWORD` 同时注入 RabbitMQ 和后端容器。后端通过 `rabbitmq:5552` 访问服务，Stream advertised host 为 `rabbitmq`；RabbitMQ 镜像由 deploy/rabbitmq/Dockerfile 构建，容器声明五个流后才通过健康检查，后端随后启动。生产配置不发布 RabbitMQ 端口，项目名称为 `middleware-service`，与开发卷命名独立。
 
-部署 `.env.example` 与 Compose 已同步五个流名称、`RABBITMQ_REGISTRY_PLATFORM_CODE`、`RABBITMQ_VHOST`、会话有效期/心跳/清理周期，用户登录 `USER_CACHE_TTL_SECONDS`、Redis 数据库/键前缀/连接池上限，以及 `INGESTION_CACHE_*`、`REVIEW_CACHE_*`、`DELETION_CACHE_*`、`DELETION_REVIEW_CACHE_*`、`FILE_PERMISSION_CACHE_*` 五组缓存上限。平台 A2A 的五项 `PLATFORM_A2A_*` 参数也由 Compose 显式注入，默认值与应用 `.env.example` 保持一致；平台模板使用可选的 `a2a_max_inflight` 设置请求或单聊反馈消费窗口，具体范围与约束见[平台 A2A](platform-a2a.md)。A2A 复用现有 Redis 与 redis-data 卷，不新增 RabbitMQ 流或附件卷。Compose 的 `.env` 用于变量插值，只有在 backend.environment 中显式声明的参数才会进入后端；应用镜像不依赖本地开发 `.env`。具体约束见[会话配置](platform-session.md)、[流配置](../infrastructure/stream-initialization.md)和[结果消费缓存配置](review-consumer.md)。
+部署 `.env.example` 与 Compose 已同步五个流名称、`RABBITMQ_REGISTRY_PLATFORM_CODE`、`RABBITMQ_VHOST`、会话有效期/心跳/清理周期，用户登录 `USER_CACHE_TTL_SECONDS`、Redis 数据库/键前缀/连接池上限，以及 `INGESTION_CACHE_*`、`REVIEW_CACHE_*`、`DELETION_CACHE_*`、`DELETION_REVIEW_CACHE_*`、`FILE_PERMISSION_CACHE_*` 五组缓存上限。平台 A2A 的五项 `PLATFORM_A2A_*` 参数、用户反馈与结果队列 `FEEDBACK_*` 参数、创意提审与结果队列 `IDEA_SUBMISSION_*` 参数、主 Agent 双向消息总线 `AGENT_CHANNEL_*` 参数以及智能业务平台多群协作 `AGENT_GROUP_*` 参数也由 Compose 显式注入，默认值与应用 `.env.example` 保持一致；平台模板支持 `supports_agent_channel`（是否参与智能化总线与多群协作）及可选的 `a2a_max_inflight`（设置请求或单聊反馈消费窗口），具体范围与约束见[平台 A2A](platform-a2a.md)与[平台身份配置](platform-config.md)。A2A 与 `agent-group` 复用现有 Redis 与 redis-data 卷，不新增 RabbitMQ 流或附件卷。Compose 的 `.env` 用于变量插值，只有在 backend.environment 中显式声明的参数才会进入后端；应用镜像不依赖本地开发 `.env`。具体约束见[会话配置](platform-session.md)、[流配置](../infrastructure/stream-initialization.md)和[结果消费缓存配置](review-consumer.md)。
 
 在 deploy 目录准备 `.env` 和 `platform.yaml` 后启动：
 
@@ -78,6 +78,8 @@ RabbitMQ 的 `RABBITMQ_DEFAULT_USER/PASS` 用于空数据目录的首次初始�
 历史删除申请附件保存在 `/workspace/data/deletion-request/file`，Dockerfile 准备独立可写目录，Compose 挂载 `deletion-files` 卷。删除附件内容不进入镜像；新删除申请不再保存附件；registry 确认历史带附件申请后清理对应旧附件；当前没有定时清理或异常遗留文件补偿。
 
 用户反馈截图保存在 `/workspace/data/feedback/file`，Dockerfile 创建非 root 用户可写目录。截图引用与批次数据保存在 Redis 中，由 `ops-platform` 在关闭反馈通道并调用结批 `ack` 后统一清理，详见[用户反馈与结果队列服务](feedback.md)。
+
+主 Agent 双向消息总线的纯 PDF 临时附件保存在 `/workspace/data/agent-channel-files`（生产 Compose 挂载 `agent-channel-files` 命名卷到 `/workspace/data/agent-channel-files` 并固定注入 `AGENT_CHANNEL_FILE_DIR=/workspace/data/agent-channel-files`），Dockerfile 创建非 root 用户可写目录；消息确认 `ack` 后及时删除对应 PDF，后台定期清理过期孤儿文件，详见[主 Agent 双向消息总线服务](agent-channel.md)。
 
 
 ---

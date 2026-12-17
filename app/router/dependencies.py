@@ -106,3 +106,59 @@ async def require_idea_garden_platform(
         raise HTTPException(status_code=403, detail="仅创意园平台可以执行此操作",
                             headers={"Cache-Control": "no-store"})
     return platform
+
+
+def _assert_agent_bus_participant(
+    request: Request,
+    platform: AuthenticatedPlatform,
+    *,
+    allow_ops: bool,
+) -> AuthenticatedPlatform:
+    """复用主 Agent 总线及多群通道的统一准入校验：ops 平台或开启 supports_agent_channel 的白名单业务平台。"""
+    if platform.code == request.app.state.ops_platform_code:
+        if not allow_ops:
+            raise HTTPException(
+                status_code=403,
+                detail="运维平台不能调用业务应用主 Agent 接口",
+                headers={"Cache-Control": "no-store"},
+            )
+        return platform
+    platform_cfg = request.app.state.platforms.get(platform.code)
+    if not getattr(platform_cfg, "supports_agent_channel", False):
+        raise HTTPException(
+            status_code=403,
+            detail="当前平台未开启主 Agent 智能化管理接入（supports_agent_channel=false）",
+            headers={"Cache-Control": "no-store"},
+        )
+    allowed = request.app.state.agent_channel_allowed_platforms
+    if allowed and platform.code not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="当前平台未获得主 Agent 消息总线接入权限",
+            headers={"Cache-Control": "no-store"},
+        )
+    return platform
+
+
+async def require_agent_channel_app_platform(
+    request: Request,
+    platform: Annotated[AuthenticatedPlatform, Depends(require_platform)],
+) -> AuthenticatedPlatform:
+    """主 Agent 双向总线业务侧接口仅允许开启 supports_agent_channel 的非运维业务应用（及可选白名单）调用。"""
+    return _assert_agent_bus_participant(request, platform, allow_ops=False)
+
+
+async def require_agent_channel_file_uploader(
+    request: Request,
+    platform: Annotated[AuthenticatedPlatform, Depends(require_platform)],
+) -> AuthenticatedPlatform:
+    """主 Agent 消息总线 PDF 上传接口允许运维平台或开启 supports_agent_channel 的白名单业务应用调用。"""
+    return _assert_agent_bus_participant(request, platform, allow_ops=True)
+
+
+async def require_agent_group_participant(
+    request: Request,
+    platform: Annotated[AuthenticatedPlatform, Depends(require_platform)],
+) -> AuthenticatedPlatform:
+    """智能业务平台多群协作接口允许运维平台或开启 supports_agent_channel 的白名单业务应用调用。"""
+    return _assert_agent_bus_participant(request, platform, allow_ops=True)

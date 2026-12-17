@@ -8,6 +8,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
 
+from app.config.agent_channel import load_agent_channel_settings
+from app.config.agent_group import load_agent_group_settings
 from app.config.consumer import load_consumer_cache_settings
 from app.config.feedback import load_feedback_settings
 from app.config.idea_submission import load_idea_submission_settings
@@ -33,6 +35,12 @@ from app.config.redis import load_redis_settings
 from app.infrastructure.redis import create_redis_client
 from app.infrastructure.redis_user import RedisUserStore, UserStorageUnavailableError
 from app.infrastructure.redis_platform_admin import RedisPlatformAdminStore
+from app.infrastructure.redis_agent_channel import (
+    AgentChannelStorageUnavailableError, RedisAgentChannelStore,
+)
+from app.infrastructure.redis_agent_group import (
+    AgentGroupStorageUnavailableError, RedisAgentGroupStore,
+)
 from app.infrastructure.redis_feedback import (
     FeedbackStorageUnavailableError, RedisFeedbackResultStore, RedisFeedbackStore,
 )
@@ -40,6 +48,9 @@ from app.infrastructure.redis_idea_submission import (
     IdeaSubmissionStorageUnavailableError, RedisIdeaFifoQueueStore,
 )
 from app.infrastructure.redis_platform_a2a import RedisPlatformA2AStore, PlatformA2AStorageUnavailableError
+from app.service.agent_channel import AgentChannelService
+from app.service.agent_channel_file import AgentChannelFileStore
+from app.service.agent_group import AgentGroupService
 from app.service.platform_a2a import PlatformA2AService
 from app.service.feedback import FeedbackResultService, FeedbackService
 from app.service.feedback_file import FeedbackFileStore
@@ -64,6 +75,10 @@ async def lifespan(application: FastAPI):
     idea_submission_settings = load_idea_submission_settings()
     if idea_submission_settings.source_platform_code == feedback_settings.ops_platform_code:
         raise ValueError("IDEA_SUBMISSION_SOURCE_PLATFORM_CODE 不能与 FEEDBACK_OPS_PLATFORM_CODE 相同。")
+    agent_channel_settings = load_agent_channel_settings()
+    if feedback_settings.ops_platform_code in agent_channel_settings.allowed_platforms:
+        raise ValueError("AGENT_CHANNEL_ALLOWED_PLATFORMS 不能包含运维平台代号。")
+    agent_group_settings = load_agent_group_settings()
     platform_a2a_settings = load_platform_a2a_settings()
     redis_client = create_redis_client(redis_settings)
     application.state.redis = redis_client
@@ -150,6 +165,7 @@ async def lifespan(application: FastAPI):
         application.state.registry_platform_code = stream_settings.registry_platform_code
         application.state.ops_platform_code = feedback_settings.ops_platform_code
         application.state.idea_submission_source_platform_code = idea_submission_settings.source_platform_code
+        application.state.agent_channel_allowed_platforms = agent_channel_settings.allowed_platforms
         application.state.feedbacks = FeedbackService(
             RedisFeedbackStore(
                 redis_client,
@@ -198,6 +214,31 @@ async def lifespan(application: FastAPI):
             application.state.platforms,
             source_platform_code=idea_submission_settings.source_platform_code,
         )
+        application.state.agent_channel = AgentChannelService(
+            RedisAgentChannelStore(
+                redis_client,
+                redis_settings.key_prefix,
+                lease_seconds=agent_channel_settings.lease_seconds,
+                dedup_ttl_seconds=agent_channel_settings.dedup_ttl_seconds,
+                max_queue_depth=agent_channel_settings.max_queue_depth,
+                file_ttl_seconds=agent_channel_settings.file_ttl_seconds,
+            ),
+            AgentChannelFileStore(
+                agent_channel_settings.file_dir,
+                max_file_bytes=agent_channel_settings.max_file_bytes,
+            ),
+            application.state.platforms,
+            agent_channel_settings,
+            ops_platform_code=feedback_settings.ops_platform_code,
+        )
+        application.state.agent_group = AgentGroupService(
+            RedisAgentGroupStore(redis_client, redis_settings.key_prefix),
+            application.state.platforms,
+            agent_group_settings,
+            ops_platform_code=feedback_settings.ops_platform_code,
+            allowed_platforms=agent_channel_settings.allowed_platforms,
+        )
+        await application.state.agent_group.ensure_lobby_initialized()
         application.state.platform_a2a = PlatformA2AService(
             RedisPlatformA2AStore(redis_client, redis_settings.key_prefix, platform_a2a_settings),
             application.state.platforms,
@@ -207,13 +248,15 @@ async def lifespan(application: FastAPI):
             RedisPlatformAdminStore(redis_client, redis_settings.key_prefix),
         )
         cleanup_task = asyncio.create_task(application.state.platform_sessions.run_cleanup())
+        janitor_task = asyncio.create_task(application.state.agent_channel.run_janitor())
         try:
             yield
         finally:
             # 先停止后台任务，再释放缓存，避免关闭后遗留任务或凭据。
-            cleanup_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await cleanup_task
+            for task in (janitor_task, cleanup_task):
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
             await application.state.platform_sessions.clear()
     finally:
         # 只关闭本进程连接池，不清空 Redis，保留资料和仍在有效期内的登录。
@@ -245,6 +288,16 @@ def create_app() -> FastAPI:
     async def idea_submission_storage_unavailable(request: Request, error: IdeaSubmissionStorageUnavailableError):
         return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"},
                             content={"detail": "创意提审队列存储暂不可用或操作结果不确定，请稍后重试或核对当前状态"})
+
+    @application.exception_handler(AgentChannelStorageUnavailableError)
+    async def agent_channel_storage_unavailable(request: Request, error: AgentChannelStorageUnavailableError):
+        return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"},
+                            content={"detail": "主 Agent 消息总线存储暂不可用或操作结果不确定，请稍后重试或核对当前状态"})
+
+    @application.exception_handler(AgentGroupStorageUnavailableError)
+    async def agent_group_storage_unavailable(request: Request, error: AgentGroupStorageUnavailableError):
+        return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"},
+                            content={"detail": "智能平台多群协作存储暂不可用或操作结果不确定，请稍后重试或核对当前状态"})
 
     application.include_router(router, prefix=API_PREFIX)
     return application
